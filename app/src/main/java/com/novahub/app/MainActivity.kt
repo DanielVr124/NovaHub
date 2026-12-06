@@ -140,14 +140,24 @@ class MainActivity : Activity() {
                         override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) { }
                         override fun onServiceResolved(info: NsdServiceInfo) {
                             val host = info.host?.hostAddress ?: return
-                            val item = JSONObject()
-                                .put("id", info.serviceName)
-                                .put("name", info.serviceName.removeSuffix("._nvstream._tcp"))
-                                .put("host", host)
-                                .put("port", info.port)
-                                .put("source", "discovered")
-                            discovered[info.serviceName] = item
-                            sendHosts()
+                            // The mDNS port belongs to NovaLink's discovery advertisement,
+                            // not necessarily Sunshine's HTTP control API. Always validate
+                            // the PC's standard Sunshine endpoint and pass that port to pairing.
+                            networkExecutor.execute {
+                                val probe = try { SunshineHostClient.probe(host, 47989) }
+                                    catch (_: Exception) { JSONObject().put("ok", false) }
+                                if (!probe.optBoolean("ok")) return@execute
+                                val item = JSONObject()
+                                    .put("id", "sunshine:$host")
+                                    .put("name", probe.optString("hostname").ifBlank {
+                                        info.serviceName.removeSuffix("._nvstream._tcp")
+                                    })
+                                    .put("host", host)
+                                    .put("port", 47989)
+                                    .put("source", "discovered")
+                                discovered[item.getString("id")] = item
+                                sendHosts()
+                            }
                         }
                     })
                 } catch (_: Exception) { }
