@@ -7,7 +7,7 @@ set(ENET_SHARED OFF CACHE BOOL "" FORCE)
 include(FetchContent)
 FetchContent_Declare(enet
     GIT_REPOSITORY https://github.com/zpl-c/enet.git
-    GIT_TAG master
+    GIT_TAG 0f2cd89ece8d2c626d5aaef3a748ea888de388d8
     GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(enet)
