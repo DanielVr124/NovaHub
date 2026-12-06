@@ -232,7 +232,7 @@ class NovaStreamPairing(private val context: Context) {
             check(response.isSuccessful) {
                 "Sunshine HTTPS ${response.code}: ${xml(body, "status_message").ifBlank { response.message }}"
             }
-            val appStatus = Regex("<root[^>]*status_code=\\"(\\d+)\\"", RegexOption.IGNORE_CASE)
+            val appStatus = Regex("<root[^>]*status_code=\\\"(\\\\d+)\\\"", RegexOption.IGNORE_CASE)
                 .find(body)?.groupValues?.get(1)?.toIntOrNull()
             check(appStatus == null || appStatus == 200) {
                 "Sunshine rejected the request (status $appStatus): ${xml(body, "status_message")}"
