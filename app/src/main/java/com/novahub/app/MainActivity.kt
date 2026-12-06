@@ -212,6 +212,10 @@ class MainActivity : Activity() {
                             fps.coerceIn(30, 120), bitrate.coerceIn(1, 200),
                             onStatus = { status ->
                                 mainHandler.post {
+                                    if (status.startsWith("Stream error:")) {
+                                        streamSurfaceView.visibility = android.view.View.GONE
+                                        webView.visibility = android.view.View.VISIBLE
+                                    }
                                     if (::webView.isInitialized) webView.evaluateJavascript(
                                         "window.novaLinkOnStreamState && window.novaLinkOnStreamState(" + JSONObject.quote(status) + ")", null
                                     )
