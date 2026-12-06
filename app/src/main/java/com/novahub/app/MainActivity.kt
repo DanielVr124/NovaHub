@@ -294,11 +294,19 @@ class MainActivity : Activity() {
             val pin = pairing.newPin()
             mainHandler.post {
                 if (::webView.isInitialized) webView.evaluateJavascript(
-                    "window.novaLinkPairingStarted && window.novaLinkPairingStarted(" + JSONObject.quote(pin) + ")", null
+                    "window.novaLinkPairingPreparing && window.novaLinkPairingPreparing()", null
                 )
             }
             networkExecutor.execute {
-                val result = try { pairing.pair(cleanHost, port, (port - 5).coerceAtLeast(1), pin) }
+                val result = try {
+                    pairing.pair(cleanHost, port, (port - 5).coerceAtLeast(1), pin) {
+                        mainHandler.post {
+                            if (::webView.isInitialized) webView.evaluateJavascript(
+                                "window.novaLinkPairingStarted && window.novaLinkPairingStarted(" + JSONObject.quote(pin) + ")", null
+                            )
+                        }
+                    }
+                }
                 catch (e: Exception) {
                     JSONObject().put("ok", false).put("host", cleanHost)
                         .put("message", e.message ?: "Sunshine pairing failed")
