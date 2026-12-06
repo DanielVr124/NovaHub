@@ -377,13 +377,18 @@ class MainActivity : Activity() {
             }
         }
 
-        @JavascriptInterface fun startDesktop(host: String, httpPort: Int, width: Int, height: Int, fps: Int, bitrate: Int) {
+        @JavascriptInterface fun isHostPaired(host: String): Boolean {
+            val cleanHost = host.trim().removePrefix("[").removeSuffix("]")
+            return cleanHost.isNotBlank() && NovaStreamPairing(this@MainActivity).isPaired(cleanHost)
+        }
+
+        @JavascriptInterface fun startDesktop(host: String, httpPort: Int, httpsPort: Int, width: Int, height: Int, fps: Int, bitrate: Int) {
             val cleanHost = host.trim()
             if (cleanHost.isBlank() || cleanHost.length > 253) return
             networkExecutor.execute {
                 val result = try {
                     NovaStreamPairing(this@MainActivity).launchDesktop(
-                        cleanHost, (httpPort - 5).coerceAtLeast(1), width.coerceIn(640, 3840), height.coerceIn(360, 2160),
+                        cleanHost, httpsPort.coerceIn(1, 65535), width.coerceIn(640, 3840), height.coerceIn(360, 2160),
                         fps.coerceIn(30, 120), bitrate.coerceIn(1, 200)
                     )
                 } catch (e: Exception) {
