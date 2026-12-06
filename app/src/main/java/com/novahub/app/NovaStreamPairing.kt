@@ -202,7 +202,7 @@ class NovaStreamPairing(private val context: Context) {
         // values for both, so migrate those values before the first pairing attempt.
         // Match Moonlight Android: stable shared 8-byte ID, fresh UUID per request.
         val savedUnique = prefs.getString("unique_id", null)
-        val unique = if (savedUnique != null && savedUnique.matches(Regex("[0-9a-fA-F]{16}"))) {
+        val unique = if (savedUnique != null && !savedUnique.equals("0123456789ABCDEF", ignoreCase = true) && savedUnique.matches(Regex("[0-9a-fA-F]{16}"))) {
             savedUnique.uppercase()
         } else {
             ByteArray(8).also(rng::nextBytes).hex().uppercase()
