@@ -192,8 +192,12 @@ class NovaStreamPairing(private val context: Context) {
             val name = X500Name("CN=NovaLink Quest")
             val builder = JcaX509v3CertificateBuilder(name, BigInteger(159, rng), Date(now - 86400000),
                 Date(now + 20L * 365 * 86400000), name, kp.public)
-            cert = JcaX509CertificateConverter().setProvider("BC").getCertificate(
-                builder.build(JcaContentSignerBuilder("SHA256withRSA").setProvider("BC").build(kp.private)))
+            // Android ships a restricted provider also named "BC". Selecting it by
+            // name can fail with "no such algorithm: SHA256WITHRSA". Use the
+            // bundled Bouncy Castle provider instance directly for certificate signing.
+            val signingProvider = BouncyCastleProvider()
+            cert = JcaX509CertificateConverter().setProvider(signingProvider).getCertificate(
+                builder.build(JcaContentSignerBuilder("SHA256withRSA").setProvider(signingProvider).build(kp.private)))
             prefs.edit().putString("client_key", Base64.encodeToString(kp.private.encoded, Base64.NO_WRAP))
                 .putString("client_cert", Base64.encodeToString(cert.encoded, Base64.NO_WRAP)).apply()
         }
