@@ -555,12 +555,14 @@ class NovaStreamRtspClient(
                         val b = frame.blocks[index]!!
                         for (shard in 0 until b.expected) accessUnit.write(b.shards[shard]!!.payload)
                     }
+                    // Each RTP packet's 32-byte transport header (RTP + extension +
+                    // NV_VIDEO_PACKET) was removed before its payload was added above.
+                    // The remaining bytes are already the H.264 access unit. Do not
+                    // strip another 8 bytes or infer a length from H.264 payload bytes:
+                    // that corrupts the start code and can make every frame undecodable.
                     val bytes = accessUnit.toByteArray()
-                    if (bytes.size > 8) {
-                        val lastLen = ByteBuffer.wrap(bytes, 4, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xffff
-                        val trim = if (lastLen in 1 until 1376) bytes.size - (1376 - lastLen) else bytes.size
-                        val end = trim.coerceIn(8, bytes.size)
-                        queueFrame(bytes.copyOfRange(8, end), frameId)
+                    if (bytes.isNotEmpty()) {
+                        queueFrame(bytes, frameId)
                     }
                     frames.remove(frameId)
                 }
