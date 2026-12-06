@@ -52,8 +52,8 @@ class NovaStreamPairing(private val context: Context) {
         val first = get(host, httpPort, "/pair", base + mapOf(
             "phrase" to "getservercert", "salt" to salt.hex(),
             "clientcert" to id.pem.toByteArray(StandardCharsets.UTF_8).hex()
-        ), timeout = 0)
-        check(xml(first, "paired") == "1") { "Sunshine rejected pairing: ${xml(first, "status_message")}" }
+        ), timeout = 300000)
+        check(xml(first, "paired") == "1") { "Sunshine rejected pairing: ${statusMessage(first).ifBlank { "No pending PIN request was accepted" }}" }
         val serverPem = hex(xml(first, "plaincert"))
         check(serverPem.isNotEmpty()) { "Sunshine returned no certificate; another pairing may already be pending." }
         val serverCert = CertificateFactory.getInstance("X.509")
@@ -201,7 +201,7 @@ class NovaStreamPairing(private val context: Context) {
         return try {
             val status = c.responseCode
             val body = (if (status in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText().take(65536) }.orEmpty()
-            check(status in 200..299) { "Sunshine HTTP $status: ${xml(body, "status_message")}" }
+            check(status in 200..299) { "Sunshine HTTP $status: ${statusMessage(body)}" }
             body
         } finally { c.disconnect() }
     }
@@ -233,6 +233,12 @@ class NovaStreamPairing(private val context: Context) {
     private fun pem(cert: X509Certificate) = "-----BEGIN CERTIFICATE-----\n" +
         Base64.encodeToString(cert.encoded, Base64.NO_WRAP).chunked(64).joinToString("\n") +
         "\n-----END CERTIFICATE-----\n"
+    private fun statusMessage(body: String): String =
+        Regex("""status_message="([^"]*)"""", RegexOption.IGNORE_CASE)
+            .find(body)?.groupValues?.getOrNull(1)?.replace("&amp;", "&")
+            ?.replace("&quot;", "\\"")?.replace("&lt;", "<")?.replace("&gt;", ">")
+            .orEmpty().ifBlank { xml(body, "status_message") }
+
     private fun xml(body: String, tag: String) = Regex("<$tag(?:\\s[^>]*)?>(.*?)</$tag>",
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)).find(body)?.groupValues?.get(1)?.trim().orEmpty()
     private fun query(p: Map<String, String>) = p.entries.joinToString("&") {
