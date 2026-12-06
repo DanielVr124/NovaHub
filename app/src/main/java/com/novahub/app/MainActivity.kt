@@ -287,9 +287,9 @@ class MainActivity : Activity() {
             sendHosts()
         }
 
-        @JavascriptInterface fun startPairing(host: String, port: Int) {
+        @JavascriptInterface fun startPairing(host: String, port: Int, httpsPort: Int) {
             val cleanHost = host.trim()
-            if (cleanHost.isBlank() || cleanHost.length > 253 || port !in 1..65535) return
+            if (cleanHost.isBlank() || cleanHost.length > 253 || port !in 1..65535 || httpsPort !in 1..65535) return
             val pairing = NovaStreamPairing(this@MainActivity)
             val pin = pairing.newPin()
             mainHandler.post {
@@ -299,7 +299,7 @@ class MainActivity : Activity() {
             }
             networkExecutor.execute {
                 val result = try {
-                    pairing.pair(cleanHost, port, (port - 5).coerceAtLeast(1), pin) {
+                    pairing.pair(cleanHost, port, httpsPort, pin) {
                         mainHandler.post {
                             if (::webView.isInitialized) webView.evaluateJavascript(
                                 "window.novaLinkPairingStarted && window.novaLinkPairingStarted(" + JSONObject.quote(pin) + ")", null
