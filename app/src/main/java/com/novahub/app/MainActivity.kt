@@ -18,6 +18,10 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.view.ViewGroup
 import android.view.SurfaceView
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.Gravity
+import android.widget.TextView
 import android.view.SurfaceHolder
 import android.widget.FrameLayout
 import android.graphics.Color
@@ -29,6 +33,9 @@ class MainActivity : Activity() {
     private lateinit var webView: WebView
     private lateinit var rootLayout: FrameLayout
     private lateinit var streamSurfaceView: SurfaceView
+    private lateinit var inputDiagnosticsOverlay: TextView
+    @Volatile private var inputDiagnosticsEnabled = false
+    private val inputDiagnosticLines = ArrayDeque<String>()
     private var streamClient: NovaStreamRtspClient? = null
     private var pendingStreamStart: (() -> Unit)? = null
     private lateinit var wifiManager: WifiManager
@@ -91,6 +98,18 @@ class MainActivity : Activity() {
         rootLayout.addView(webView, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
         ))
+        inputDiagnosticsOverlay = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 12f
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setBackgroundColor(Color.argb(225, 9, 15, 30))
+            text = "Quest controller input diagnostics"
+            visibility = android.view.View.GONE
+            maxLines = 12
+        }
+        rootLayout.addView(inputDiagnosticsOverlay, FrameLayout.LayoutParams(
+            dp(420), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START
+        ).apply { setMargins(dp(8), dp(8), dp(8), dp(8)) })
         setContentView(rootLayout)
     }
 
@@ -261,6 +280,18 @@ class MainActivity : Activity() {
     }
 
     inner class NovaLinkBridge {
+        @JavascriptInterface fun setInputDiagnostics(enabled: Boolean) {
+            runOnUiThread {
+                inputDiagnosticsEnabled = enabled
+                inputDiagnosticLines.clear()
+                inputDiagnosticsOverlay.text = if (enabled) {
+                    "Quest controller input test active\nPoint at this panel, press/hold the left Menu button, move both sticks, and squeeze triggers."
+                } else {
+                    "Quest controller input diagnostics"
+                }
+                inputDiagnosticsOverlay.visibility = if (enabled) android.view.View.VISIBLE else android.view.View.GONE
+            }
+        }
         @JavascriptInterface fun startDiscovery() = this@MainActivity.startDiscovery()
         @JavascriptInterface fun stopDiscovery() = this@MainActivity.stopDiscovery()
 
@@ -416,6 +447,48 @@ class MainActivity : Activity() {
                 }
             }
         }
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun recordInputDiagnostic(message: String) {
+        if (!inputDiagnosticsEnabled || !::inputDiagnosticsOverlay.isInitialized) return
+        runOnUiThread {
+            if (!inputDiagnosticsEnabled) return@runOnUiThread
+            inputDiagnosticLines.addLast(message)
+            while (inputDiagnosticLines.size > 10) inputDiagnosticLines.removeFirst()
+            inputDiagnosticsOverlay.text = inputDiagnosticLines.joinToString("\n")
+        }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (inputDiagnosticsEnabled) {
+            recordInputDiagnostic(
+                "KEY ${KeyEvent.keyCodeToString(event.keyCode)} ${if (event.action == KeyEvent.ACTION_DOWN) "DOWN" else "UP"} repeat=${event.repeatCount} source=0x${event.source.toString(16)} device=${event.device?.name ?: "?"}"
+            )
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (inputDiagnosticsEnabled) {
+            recordInputDiagnostic(
+                "MOTION action=${event.actionMasked} source=0x${event.source.toString(16)} x=${"%.2f".format(event.getAxisValue(MotionEvent.AXIS_X))} y=${"%.2f".format(event.getAxisValue(MotionEvent.AXIS_Y))} rx=${"%.2f".format(event.getAxisValue(MotionEvent.AXIS_RX))} ry=${"%.2f".format(event.getAxisValue(MotionEvent.AXIS_RY))} z=${"%.2f".format(event.getAxisValue(MotionEvent.AXIS_Z))} rz=${"%.2f".format(event.getAxisValue(MotionEvent.AXIS_RZ))} lt=${"%.2f".format(event.getAxisValue(MotionEvent.AXIS_LTRIGGER))} rt=${"%.2f".format(event.getAxisValue(MotionEvent.AXIS_RTRIGGER))} h=${"%.2f".format(event.getAxisValue(MotionEvent.AXIS_HSCROLL))} v=${"%.2f".format(event.getAxisValue(MotionEvent.AXIS_VSCROLL))}"
+            )
+        }
+        return super.dispatchGenericMotionEvent(event)
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (inputDiagnosticsEnabled && event.actionMasked in setOf(
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP,
+                MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_EXIT
+            )) {
+            recordInputDiagnostic(
+                "TOUCH action=${event.actionMasked} source=0x${event.source.toString(16)} x=${"%.1f".format(event.x)} y=${"%.1f".format(event.y)} device=${event.device?.name ?: "?"}"
+            )
+        }
+        return super.dispatchTouchEvent(event)
     }
 
     @Deprecated("Deprecated in Android API 33")
