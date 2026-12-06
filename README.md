@@ -11,6 +11,8 @@ NovaLink is a Meta Quest-compatible Android window app for streaming a Windows d
 - NovaStream device capability inspection using Android `MediaCodec` for AV1, HEVC, H.264, and VP9, including hardware-decoder preference and reported 720p60/1080p60/4K60 support.
 - Native Sunshine PIN pairing (four-stage AES/RSA challenge-response, persistent client identity, pinned host certificate, and mutual-TLS verification).
 - Windowed input: Mouse Mode by default, left Menu long-press mode toggle, absolute mouse position/clicks, vertical/horizontal scroll, basic keyboard forwarding, and GameStream single-controller packet encoding.
+- Stereo Opus audio playback through Android MediaCodec and AudioTrack (Quest hardware validation pending).
+- Dedicated low-delay ENet service loop for timely reliable-input acknowledgements; pointer updates are coalesced before sending.
 - In-stream mode indicator and End Session control.
 - Unit tests for GameStream mouse, scroll, gamepad and axis packet encoders.
 - Authenticated Sunshine app-list retrieval and Desktop launch requests with configurable resolution, FPS, and bitrate parameters.
@@ -20,7 +22,7 @@ NovaLink is a Meta Quest-compatible Android window app for streaming a Windows d
 
 ## Streaming status
 
-NovaStream now includes Sunshine PIN pairing, authenticated Desktop launch, RTSP OPTIONS/DESCRIBE/SETUP/ANNOUNCE/PLAY negotiation, an ENet reliable-UDP control transport, AES-GCM control messages, video/audio hole-punch pings, H.264 RTP data-shard reassembly, and Android MediaCodec surface decoding. This is the first end-to-end streaming implementation pass and still needs a successful real Sunshine + Quest 3 test. Reed-Solomon FEC recovery, audio decoding/playback, Reed-Solomon FEC recovery, robust reconnect/stop handling, and full performance telemetry are not complete. The receiver currently drops incomplete/lost FEC blocks rather than recovering them. Windowed input forwarding is implemented against Android input events, but exact Quest Touch event availability and focus behavior still require a real Quest 3 test.
+NovaStream includes Sunshine PIN pairing, authenticated Desktop launch, RTSP OPTIONS/DESCRIBE/SETUP/ANNOUNCE/PLAY negotiation, an ENet reliable-UDP control transport, AES-GCM control messages, video/audio hole-punch pings, H.264 RTP data-shard reassembly, Android MediaCodec video decoding, and basic stereo Opus audio decoding/playback through MediaCodec and AudioTrack. This is still an early end-to-end implementation and needs a successful real Sunshine + Quest 3 test. Video and audio Reed-Solomon FEC recovery, robust automatic reconnect, and full performance telemetry are not complete; incomplete/lost FEC blocks are currently dropped rather than recovered. Windowed input forwarding uses Android key, pointer, and joystick events, but exact Quest Touch event availability and focus behavior still require a real Quest 3 test.
 
 Meta controls the standard Android app window. The standard Android window API does not expose a supported app-controlled curvature property; NovaLink therefore does not display a fake curvature slider. Resizing and positioning are done with Horizon OS controls.
 
