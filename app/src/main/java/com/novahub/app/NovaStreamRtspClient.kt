@@ -289,7 +289,8 @@ class NovaStreamRtspClient(
         val frames = linkedMapOf<Int, VideoFrame>()
         val socket = videoSocket ?: return
         val packetBuffer = ByteArray(2048)
-        var lastStats = System.currentTimeMillis()
+        val streamStartedAt = System.currentTimeMillis()
+        var lastStats = streamStartedAt
         while (running.get()) {
             try {
                 val packet = DatagramPacket(packetBuffer, packetBuffer.size)
@@ -331,12 +332,15 @@ class NovaStreamRtspClient(
                 }
                 if (frames.size > 12) frames.remove(frames.keys.first())
                 val now = System.currentTimeMillis()
+                if (framesDecoded == 0L && now - streamStartedAt > 15000L) throw IllegalStateException("Video packets arrived, but no complete H.264 frame reached the decoder")
                 if (now - lastStats >= 1000) {
                     onStats(packetsReceived, bytesReceived)
                     lastStats = now
                 }
             } catch (_: java.net.SocketTimeoutException) {
                 val now = System.currentTimeMillis()
+                if (packetsReceived == 0L && now - streamStartedAt > 10000L) throw IllegalStateException("No video packets received from Sunshine. Check the PC firewall and local network.")
+                if (framesDecoded == 0L && now - streamStartedAt > 15000L) throw IllegalStateException("No complete H.264 frame decoded from Sunshine")
                 if (now - lastStats >= 1000) {
                     onStats(packetsReceived, bytesReceived)
                     lastStats = now
