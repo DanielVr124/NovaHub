@@ -215,7 +215,15 @@ class NovaStreamRtspClient(
     private fun negotiate() {
         onStatus("Negotiating Sunshine stream…")
         request("OPTIONS", target)
-        request("DESCRIBE", target, mapOf("Accept" to "application/sdp"))
+        val describe = request("DESCRIBE", target, mapOf("Accept" to "application/sdp"))
+        // Negotiate Sunshine's encryption flags exactly as Moonlight does.
+        // Sunshine normally supports CONTROL_V2 (0x01) and AUDIO (0x04),
+        // and requests CONTROL_V2. NovaLink already encrypts ENet control
+        // packets with AES-GCM, so ANNOUNCE must declare that encryption.
+        val encryptionSupported = sdpAttribute(describe.body, "x-ss-general.encryptionSupported")
+        val encryptionRequested = sdpAttribute(describe.body, "x-ss-general.encryptionRequested")
+        val encryptionEnabled = if ((encryptionSupported and 0x01) != 0 ||
+            (encryptionRequested and 0x01) != 0) 0x01 else 0
 
         audioSocket = DatagramSocket(null).apply { reuseAddress = true; bind(InetSocketAddress(0)); soTimeout = 1000 }
         videoSocket = DatagramSocket(null).apply { reuseAddress = true; bind(InetSocketAddress(0)); soTimeout = 1000 }
@@ -248,7 +256,7 @@ class NovaStreamRtspClient(
             append("o=android 0 14 IN IP4 $localIp\r\n")
             append("s=NVIDIA Streaming Client\r\n")
             append("a=x-ml-general.featureFlags:3\r\n")
-            append("a=x-ss-general.encryptionEnabled:0\r\n")
+            append("a=x-ss-general.encryptionEnabled:$encryptionEnabled\r\n")
             append("a=x-nv-video[0].clientViewportWd:$width\r\n")
             append("a=x-nv-video[0].clientViewportHt:$height\r\n")
             append("a=x-nv-video[0].maxFPS:$fps\r\n")
@@ -301,6 +309,10 @@ class NovaStreamRtspClient(
     fun sendVerticalScroll(amount:Int){if(amount!=0)sendControl(GameStreamInput.INPUT_MESSAGE,GameStreamInput.verticalScroll(amount),GameStreamInput.MOUSE_CHANNEL)}
     fun sendHorizontalScroll(amount:Int){if(amount!=0)sendControl(GameStreamInput.INPUT_MESSAGE,GameStreamInput.horizontalScroll(amount),GameStreamInput.MOUSE_CHANNEL)}
     fun sendKeyboard(packet:ByteArray){sendControl(GameStreamInput.INPUT_MESSAGE,packet,2)}
+
+    private fun sdpAttribute(body: String, name: String): Int =
+        Regex("(?im)^a=" + Regex.escape(name) + ":\\s*(\\d+)\\s*$")
+            .find(body)?.groupValues?.get(1)?.toIntOrNull() ?: 0
 
     private fun serverPort(transport: String?): Int? =
         transport?.let { Regex("server_port=(\\d+)").find(it)?.groupValues?.get(1)?.toIntOrNull() }
