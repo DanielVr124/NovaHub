@@ -123,7 +123,11 @@ class NovaStreamPairing(private val context: Context) {
             ?: throw IllegalStateException("This PC has not been paired with NovaLink yet")
         val serverCert = CertificateFactory.getInstance("X.509")
             .generateCertificate(ByteArrayInputStream(certBytes)) as X509Certificate
-        val appsXml = authenticatedGet(host, httpsPort, "/applist", emptyMap(), serverCert, id)
+        val appsXml = try {
+            authenticatedGet(host, httpsPort, "/applist", emptyMap(), serverCert, id, timeout = 15000)
+        } catch (e: Exception) {
+            throw IllegalStateException("Sunshine did not answer the app-list request: ${e.message ?: e.javaClass.simpleName}", e)
+        }
         val apps = Regex("<App>(.*?)</App>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
             .findAll(appsXml).mapNotNull { match ->
                 val block = match.groupValues[1]
@@ -145,7 +149,11 @@ class NovaStreamPairing(private val context: Context) {
             "remoteControllersBitmap" to "0", "gcmap" to "0", "gcpersist" to "0",
             "corever" to "0"
         )
-        val launchXml = authenticatedGet(host, httpsPort, "/launch", params, serverCert, id, timeout = 120000)
+        val launchXml = try {
+            authenticatedGet(host, httpsPort, "/launch", params, serverCert, id, timeout = 30000)
+        } catch (e: Exception) {
+            throw IllegalStateException("Sunshine did not complete the desktop-launch request: ${e.message ?: e.javaClass.simpleName}", e)
+        }
         val sessionUrl = xml(launchXml, "sessionUrl0")
         check(sessionUrl.startsWith("rtsp://", true)) { "Sunshine did not return a usable RTSP session URL" }
         return JSONObject().put("ok", true).put("host", host).put("app", desktop.first)
