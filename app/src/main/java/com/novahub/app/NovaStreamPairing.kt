@@ -163,11 +163,21 @@ class NovaStreamPairing(private val context: Context) {
             .put("bitrateMbps", bitrateMbps)
     }
 
+    private fun clientKeyManager(id: Identity): X509KeyManager = object : X509KeyManager {
+        override fun chooseClientAlias(keyType: Array<out String>?, issuers: Array<out java.security.Principal>?, socket: java.net.Socket?) = "novalink"
+        override fun getCertificateChain(alias: String?) = if (alias == "novalink") arrayOf(id.cert) else null
+        override fun getPrivateKey(alias: String?) = if (alias == "novalink") id.pair.private else null
+        override fun getClientAliases(keyType: String?, issuers: Array<out java.security.Principal>?) = arrayOf("novalink")
+        override fun chooseServerAlias(keyType: String?, issuers: Array<out java.security.Principal>?, socket: java.net.Socket?): String? = null
+        override fun getServerAliases(keyType: String?, issuers: Array<out java.security.Principal>?) : Array<String>? = null
+    }
+
     private fun authenticatedGet(host: String, port: Int, path: String, params: Map<String, String>,
                                  server: X509Certificate, id: Identity, timeout: Int = 10000): String {
-        val store = KeyStore.getInstance(KeyStore.getDefaultType()).apply { load(null) }
-        store.setKeyEntry("novalink", id.pair.private, CharArray(0), arrayOf(id.cert))
-        val km = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply { init(store, CharArray(0)) }
+        // Match Moonlight Android: always present the paired client certificate.
+        // The platform KeyManagerFactory may decline a self-signed client cert
+        // when Sunshine's TLS CertificateRequest has an empty CA issuer list.
+        val km = clientKeyManager(id)
         val trust = object : X509TrustManager {
             override fun getAcceptedIssuers() = arrayOf(server)
             override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
@@ -175,7 +185,7 @@ class NovaStreamPairing(private val context: Context) {
                 check(chain.any { MessageDigest.isEqual(it.encoded, server.encoded) }) { "Sunshine certificate changed after pairing" }
             }
         }
-        val tls = SSLContext.getInstance("TLS").apply { init(km.keyManagers, arrayOf<TrustManager>(trust), rng) }
+        val tls = SSLContext.getInstance("TLS").apply { init(arrayOf<KeyManager>(km), arrayOf<TrustManager>(trust), rng) }
         val base = mapOf("uniqueid" to id.uniqueId) + params +
             ("uuid" to java.util.UUID.randomUUID().toString().uppercase())
         val c = URL("https://${urlHost(host)}:$port$path?${query(base)}").openConnection() as HttpsURLConnection
@@ -271,9 +281,10 @@ class NovaStreamPairing(private val context: Context) {
 
     private fun getPinned(host: String, port: Int, path: String, params: Map<String, String>,
                           server: X509Certificate, id: Identity): String {
-        val store = KeyStore.getInstance(KeyStore.getDefaultType()).apply { load(null) }
-        store.setKeyEntry("novalink", id.pair.private, CharArray(0), arrayOf(id.cert))
-        val km = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply { init(store, CharArray(0)) }
+        // Match Moonlight Android: always present the paired client certificate.
+        // The platform KeyManagerFactory may decline a self-signed client cert
+        // when Sunshine's TLS CertificateRequest has an empty CA issuer list.
+        val km = clientKeyManager(id)
         val trust = object : X509TrustManager {
             override fun getAcceptedIssuers() = arrayOf(server)
             override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
