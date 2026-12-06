@@ -188,8 +188,23 @@ class NovaStreamPairing(private val context: Context) {
             prefs.edit().putString("client_key", Base64.encodeToString(kp.private.encoded, Base64.NO_WRAP))
                 .putString("client_cert", Base64.encodeToString(cert.encoded, Base64.NO_WRAP)).apply()
         }
-        val unique = prefs.getString("unique_id", null) ?: randomHex(16).also { prefs.edit().putString("unique_id", it).apply() }
-        val uuid = prefs.getString("uuid", null) ?: randomHex(16).also { prefs.edit().putString("uuid", it).apply() }
+        // GameStream clients use an 8-byte (16-hex-character) stable uniqueid
+        // and a canonical UUID string. Older NovaLink builds stored 16-byte hex
+        // values for both, so migrate those values before the first pairing attempt.
+        val storedUnique = prefs.getString("unique_id", null)
+        val unique = if (storedUnique != null && storedUnique.matches(Regex("[0-9a-fA-F]{16}"))) {
+            storedUnique
+        } else {
+            randomHex(8).also { prefs.edit().putString("unique_id", it).apply() }
+        }
+        val storedUuid = prefs.getString("uuid", null)
+        val uuid = if (storedUuid != null && storedUuid.matches(
+                Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}")
+            )) {
+            storedUuid
+        } else {
+            java.util.UUID.randomUUID().toString().also { prefs.edit().putString("uuid", it).apply() }
+        }
         return Identity(kp, cert, pem(cert), unique, uuid)
     }
 
