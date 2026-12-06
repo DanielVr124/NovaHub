@@ -498,6 +498,7 @@ class MainActivity : Activity() {
     private fun sendNeutralGamepad(){gamepadButtons=0;leftStickX=0f;leftStickY=0f;rightStickX=0f;rightStickY=0f;leftTrigger=0;rightTrigger=0;streamClient?.sendGamepadState(0,0,0,0,0,0,0)}
     private fun sendGamepadState(){streamClient?.sendGamepadState(gamepadButtons,leftTrigger,rightTrigger,GameStreamInput.axisToShort(leftStickX),GameStreamInput.axisToShort(leftStickY,true),GameStreamInput.axisToShort(rightStickX),GameStreamInput.axisToShort(rightStickY,true))}
     private fun queueMousePosition(x:Float,y:Float){val w=streamSurfaceView.width.coerceAtLeast(1);val h=streamSurfaceView.height.coerceAtLeast(1);pendingMouseX=((x/w)*(streamWidth-1)).toInt().coerceIn(0,streamWidth-1);pendingMouseY=((y/h)*(streamHeight-1)).toInt().coerceIn(0,streamHeight-1);if(!mouseMovePending){mouseMovePending=true;mainHandler.postDelayed(mouseMoveRunnable,8)}}
+    private fun flushMousePosition(){if(mouseMovePending){mainHandler.removeCallbacks(mouseMoveRunnable);mouseMovePending=false;streamClient?.sendMousePosition(pendingMouseX,pendingMouseY)}}
     private fun sendStickScroll(x:Float,y:Float){val now=android.os.SystemClock.uptimeMillis();if(now-lastStickScrollAt<16)return;lastStickScrollAt=now;if(kotlin.math.abs(y)>0.16f)streamClient?.sendVerticalScroll((-y*8f).toInt().coerceIn(-24,24));if(kotlin.math.abs(x)>0.16f)streamClient?.sendHorizontalScroll((x*8f).toInt().coerceIn(-24,24))}
     private fun readTrigger(event:MotionEvent,preferred:Int,fallback:Int,left:Boolean):Int{
         var axis=preferred;var range=event.device?.getMotionRange(axis,InputDevice.SOURCE_JOYSTICK)?:event.device?.getMotionRange(axis,InputDevice.SOURCE_GAMEPAD)
@@ -506,7 +507,7 @@ class MainActivity : Activity() {
         if(range!=null&&range.min<0f){if(raw!=0f){if(left)leftTriggerAxisUsed=true else rightTriggerAxisUsed=true};val used=if(left)leftTriggerAxisUsed else rightTriggerAxisUsed;return if(used)GameStreamInput.triggerToByte((raw+1f)/2f)else 0}
         return GameStreamInput.triggerToByte(raw)
     }
-    private fun stopActiveStream(){mainHandler.removeCallbacks(mouseMoveRunnable);mouseMovePending=false;mainHandler.removeCallbacks(menuLongPressRunnable);menuButtonDown=false;currentStreamStarter=null;pendingStreamStart=null;if(mouseLeftButtonDown)streamClient?.sendMouseButton(1,false);mouseLeftButtonDown=false;sendNeutralGamepad();streamClient?.stop();streamClient=null;gamepadMode=false;streamChrome.visibility=android.view.View.GONE;streamSurfaceView.visibility=android.view.View.GONE;webView.visibility=android.view.View.VISIBLE;updateStreamChrome()}
+    private fun stopActiveStream(){flushMousePosition();mainHandler.removeCallbacks(mouseMoveRunnable);mouseMovePending=false;mainHandler.removeCallbacks(menuLongPressRunnable);menuButtonDown=false;currentStreamStarter=null;pendingStreamStart=null;if(mouseLeftButtonDown)streamClient?.sendMouseButton(1,false);mouseLeftButtonDown=false;if(gamepadMode)sendNeutralGamepad();streamClient?.stop();streamClient=null;gamepadMode=false;streamChrome.visibility=android.view.View.GONE;streamSurfaceView.visibility=android.view.View.GONE;webView.visibility=android.view.View.VISIBLE;updateStreamChrome()}
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun recordInputDiagnostic(message: String) {
@@ -554,7 +555,35 @@ class MainActivity : Activity() {
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        if(streamClient!=null&&streamSurfaceView.visibility==android.view.View.VISIBLE){val overChrome=event.y<=streamChrome.height.toFloat()+dp(8);if(gamepadMode){if(overChrome)return super.dispatchTouchEvent(event);return true}if(!overChrome){when(event.actionMasked){MotionEvent.ACTION_DOWN->{queueMousePosition(event.x,event.y);if(!mouseLeftButtonDown){streamClient?.sendMouseButton(1,true);mouseLeftButtonDown=true}};MotionEvent.ACTION_MOVE->queueMousePosition(event.x,event.y);MotionEvent.ACTION_UP,MotionEvent.ACTION_CANCEL->{queueMousePosition(event.x,event.y);if(mouseLeftButtonDown){streamClient?.sendMouseButton(1,false);mouseLeftButtonDown=false}}};return true}}
+        if (streamClient != null && streamSurfaceView.visibility == android.view.View.VISIBLE) {
+            val overChrome = event.y <= streamChrome.height.toFloat() + dp(8)
+            if (gamepadMode) {
+                if (overChrome) return super.dispatchTouchEvent(event)
+                return true
+            }
+            if (!overChrome) {
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        queueMousePosition(event.x, event.y)
+                        flushMousePosition()
+                        if (!mouseLeftButtonDown) {
+                            streamClient?.sendMouseButton(1, true)
+                            mouseLeftButtonDown = true
+                        }
+                    }
+                    MotionEvent.ACTION_MOVE -> queueMousePosition(event.x, event.y)
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        queueMousePosition(event.x, event.y)
+                        flushMousePosition()
+                        if (mouseLeftButtonDown) {
+                            streamClient?.sendMouseButton(1, false)
+                            mouseLeftButtonDown = false
+                        }
+                    }
+                }
+                return true
+            }
+        }
         if (inputDiagnosticsEnabled && event.actionMasked in setOf(
                 MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP,
                 MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_EXIT
@@ -568,7 +597,13 @@ class MainActivity : Activity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (!hasFocus && gamepadMode) sendNeutralGamepad()
+        if (!hasFocus) {
+            mainHandler.removeCallbacks(menuLongPressRunnable)
+            menuButtonDown = false
+            if (mouseLeftButtonDown) streamClient?.sendMouseButton(1, false)
+            mouseLeftButtonDown = false
+            if (gamepadMode) sendNeutralGamepad()
+        }
     }
 
     @Deprecated("Deprecated in Android API 33")
