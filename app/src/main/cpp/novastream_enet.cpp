@@ -50,13 +50,13 @@ Java_com_novahub_app_NovaStreamEnet_nativeConnect(JNIEnv* env, jobject, jstring 
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_com_novahub_app_NovaStreamEnet_nativeSend(JNIEnv* env, jobject, jlong handle, jbyteArray bytes, jint channel) {
+Java_com_novahub_app_NovaStreamEnet_nativeSend(JNIEnv* env, jobject, jlong handle, jbyteArray bytes, jint channel, jboolean reliable) {
     auto* session = reinterpret_cast<NovaEnetSession*>(handle);
     if (!session || !session->peer || !bytes) return JNI_FALSE;
     const jsize length = env->GetArrayLength(bytes);
     jbyte* data = env->GetByteArrayElements(bytes, nullptr);
     if (!data) return JNI_FALSE;
-    ENetPacket* packet = enet_packet_create(data, static_cast<size_t>(length), ENET_PACKET_FLAG_RELIABLE);
+    ENetPacket* packet = enet_packet_create(data, static_cast<size_t>(length), reliable ? ENET_PACKET_FLAG_RELIABLE : 0);
     env->ReleaseByteArrayElements(bytes, data, JNI_ABORT);
     if (!packet) return JNI_FALSE;
     std::lock_guard<std::mutex> lock(session->mutex);

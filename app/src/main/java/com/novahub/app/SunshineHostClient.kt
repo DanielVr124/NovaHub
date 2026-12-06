@@ -11,6 +11,7 @@ import java.net.URL
 object SunshineHostClient {
     fun probe(host: String, httpPort: Int): JSONObject {
         val cleanHost = host.trim().removePrefix("[").removeSuffix("]")
+        val urlHost = if (cleanHost.contains(":")) "[$cleanHost]" else cleanHost
         require(cleanHost.isNotBlank() && cleanHost.length <= 253)
         require(httpPort in 1..65535)
 
@@ -22,7 +23,7 @@ object SunshineHostClient {
                 if (port !in 1..65535) continue
                 var connection: HttpURLConnection? = null
                 try {
-                    connection = URL("$scheme://$cleanHost:$port/serverinfo").openConnection() as HttpURLConnection
+                    connection = URL("$scheme://$urlHost:$port/serverinfo").openConnection() as HttpURLConnection
                     connection.connectTimeout = 2500
                     connection.readTimeout = 2500
                     connection.requestMethod = "GET"

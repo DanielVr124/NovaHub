@@ -59,6 +59,9 @@ jobs:
           done < "$RUNNER_TEMP/novahub-signing/signing.properties"
           cat "$RUNNER_TEMP/novahub-signing/signing.properties" >> "$GITHUB_ENV"
 
+      - name: Run input protocol unit tests
+        run: gradle --no-daemon testReleaseUnitTest
+
       - name: Build signed release APK
         run: gradle --no-daemon assembleRelease -PversionCode=${{ github.run_number }}
 

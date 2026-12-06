@@ -49,6 +49,7 @@ class NovaStreamRtspClient(
     private var connectData = 0
     private var enetHandle = 0L
     private var controlSequence = 0
+    private val controlSendLock = Any()
     private var pingPayload = ""
     private var cseq = 1
     private var packetsReceived = 0L
@@ -85,10 +86,7 @@ class NovaStreamRtspClient(
         try { controlSocket?.close() } catch (_: Exception) {}
         try { pingWorker?.interrupt() } catch (_: Exception) {}
         try { if (pingWorker !== Thread.currentThread()) pingWorker?.join(500) } catch (_: Exception) {}
-        if (enetHandle != 0L) {
-            try { NovaStreamEnet.nativeClose(enetHandle) } catch (_: Exception) {}
-            enetHandle = 0L
-        }
+        synchronized(controlSendLock) { if(enetHandle!=0L){try{NovaStreamEnet.nativeClose(enetHandle)}catch(_:Exception){};enetHandle=0L} }
         try { decoder?.stop() } catch (_: Exception) {}
         try { decoder?.release() } catch (_: Exception) {}
         decoder = null
@@ -97,48 +95,17 @@ class NovaStreamRtspClient(
     private data class RtspResponse(val status: Int, val headers: Map<String, String>, val body: String)
 
     private fun request(method: String, path: String, headers: Map<String, String> = emptyMap(), body: String = ""): RtspResponse {
-        val socket = Socket()
-        socket.tcpNoDelay = true
-        socket.connect(InetSocketAddress(host, port), 5000)
-        socket.soTimeout = 8000
-        val seq = cseq++
-        val out = buildString {
-            append("$method $path RTSP/1.0\r\n")
-            append("CSeq: $seq\r\n")
-            append("X-GS-ClientVersion: 14\r\n")
-            append("Host: $host\r\n")
-            append("User-Agent: NovaLink/$APP_VERSION\r\n")
-            headers.forEach { (k, v) -> append("$k: $v\r\n") }
-            if (body.isNotEmpty()) {
-                append("Content-Type: application/sdp\r\n")
-                append("Content-Length: ${body.toByteArray(Charsets.UTF_8).size}\r\n")
-            }
-            append("\r\n")
-            append(body)
-        }
+        val socket=Socket();socket.tcpNoDelay=true;socket.connect(InetSocketAddress(host,port),5000);socket.soTimeout=8000
+        val seq=cseq++
+        val out=buildString { append("$method $path RTSP/1.0\\r\\n");append("CSeq: $seq\\r\\n");append("X-GS-ClientVersion: 14\\r\\n");append("Host: $host:$port\\r\\n");append("User-Agent: NovaLink/$APP_VERSION\\r\\n");append("Connection: close\\r\\n");headers.forEach{(k,v)->append("$k: $v\\r\\n")};if(body.isNotEmpty()){append("Content-Type: application/sdp\\r\\n");append("Content-Length: ${body.toByteArray(Charsets.UTF_8).size}\\r\\n")};append("\\r\\n");append(body) }
         try {
-            socket.getOutputStream().write(out.toByteArray(Charsets.UTF_8))
-            socket.getOutputStream().flush()
-            val bytes = ByteArrayOutputStream()
-            val buffer = ByteArray(4096)
-            while (bytes.size() < 1024 * 1024) {
-                val count = try { socket.getInputStream().read(buffer) } catch (_: java.net.SocketTimeoutException) { break }
-                if (count < 0) break
-                bytes.write(buffer, 0, count)
-            }
-            val text = bytes.toString("UTF-8")
-            val split = text.indexOf("\r\n\r\n")
-            check(split >= 0) { "Malformed RTSP response to $method" }
-            val headerLines = text.substring(0, split).split("\r\n")
-            val status = Regex("RTSP/1\\.0\\s+(\\d+)").find(headerLines.first())?.groupValues?.get(1)?.toIntOrNull() ?: 0
-            val map = linkedMapOf<String, String>()
-            headerLines.drop(1).forEach { line ->
-                val at = line.indexOf(':')
-                if (at > 0) map[line.substring(0, at).trim().lowercase()] = line.substring(at + 1).trim()
-            }
-            check(status in 200..299) { "$method failed: RTSP $status" }
-            return RtspResponse(status, map, text.substring(split + 4))
-        } finally { try { socket.close() } catch (_: Exception) {} }
+            socket.getOutputStream().write(out.toByteArray(Charsets.UTF_8));socket.getOutputStream().flush();val input=socket.getInputStream();val hb=ByteArrayOutputStream();var state=0
+            while(hb.size()<65536&&state<4){val v=input.read();check(v>=0){"Sunshine closed the RTSP connection before responding to $method"};hb.write(v);state=when{state==0&&v==13->1;state==1&&v==10->2;state==2&&v==13->3;state==3&&v==10->4;v==13->1;else->0}}
+            check(state==4){"Malformed RTSP headers for $method"};val lines=hb.toString("UTF-8").dropLast(4).split("\\r\\n");val status=Regex("RTSP/1\\\\.0\\\\s+(\\\\d+)").find(lines.first())?.groupValues?.get(1)?.toIntOrNull()?:0
+            val map=linkedMapOf<String,String>();lines.drop(1).forEach{line->val at=line.indexOf(':');if(at>0)map[line.substring(0,at).trim().lowercase()]=line.substring(at+1).trim()}
+            val length=map["content-length"]?.toIntOrNull()?.coerceIn(0,1024*1024)?:0;val bytes=ByteArray(length);var offset=0;while(offset<length){val count=input.read(bytes,offset,length-offset);check(count>0){"Incomplete RTSP body for $method"};offset+=count}
+            check(status in 200..299){"$method failed: RTSP $status"};return RtspResponse(status,map,bytes.toString(Charsets.UTF_8))
+        } finally { try{socket.close()}catch(_:Exception){} }
     }
 
     private fun negotiate() {
@@ -214,26 +181,21 @@ class NovaStreamRtspClient(
         sendControl(0x0307, byteArrayOf(0))
     }
 
-    private fun sendControl(type: Int, payload: ByteArray) {
-        if (enetHandle == 0L) return
-        val plain = ByteBuffer.allocate(4 + payload.size).order(ByteOrder.LITTLE_ENDIAN)
-            .putShort(type.toShort()).putShort(payload.size.toShort()).put(payload).array()
-        val sequence = controlSequence++
-        val iv = ByteArray(12)
-        ByteBuffer.wrap(iv).order(ByteOrder.LITTLE_ENDIAN).putInt(sequence)
-        iv[10] = 'C'.code.toByte()
-        iv[11] = 'C'.code.toByte()
-        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, javax.crypto.spec.SecretKeySpec(riKey, "AES"),
-            javax.crypto.spec.GCMParameterSpec(128, iv))
-        val sealed = cipher.doFinal(plain)
-        val cipherText = sealed.copyOfRange(0, sealed.size - 16)
-        val tag = sealed.copyOfRange(sealed.size - 16, sealed.size)
-        val packet = ByteBuffer.allocate(8 + 16 + cipherText.size).order(ByteOrder.LITTLE_ENDIAN)
-            .putShort(1).putShort((4 + 16 + cipherText.size).toShort()).putInt(sequence)
-            .put(tag).put(cipherText).array()
-        check(NovaStreamEnet.nativeSend(enetHandle, packet, 0)) { "ENet control packet send failed" }
+    private fun sendControl(type:Int,payload:ByteArray,channel:Int=0):Boolean=synchronized(controlSendLock){
+        val handle=enetHandle;if(handle==0L)return@synchronized false
+        val plain=ByteBuffer.allocate(4+payload.size).order(ByteOrder.LITTLE_ENDIAN).putShort(type.toShort()).putShort(payload.size.toShort()).put(payload).array()
+        val sequence=controlSequence++;val iv=ByteArray(12);ByteBuffer.wrap(iv).order(ByteOrder.LITTLE_ENDIAN).putInt(sequence);iv[10]='C'.code.toByte();iv[11]='C'.code.toByte()
+        val cipher=javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");cipher.init(javax.crypto.Cipher.ENCRYPT_MODE,javax.crypto.spec.SecretKeySpec(riKey,"AES"),javax.crypto.spec.GCMParameterSpec(128,iv))
+        val sealed=cipher.doFinal(plain);val cipherText=sealed.copyOfRange(0,sealed.size-16);val tag=sealed.copyOfRange(sealed.size-16,sealed.size)
+        val packet=ByteBuffer.allocate(8+16+cipherText.size).order(ByteOrder.LITTLE_ENDIAN).putShort(1).putShort((4+16+cipherText.size).toShort()).putInt(sequence).put(tag).put(cipherText).array()
+        NovaStreamEnet.nativeSend(handle,packet,channel,true)
     }
+    fun sendGamepadState(buttons:Int,lt:Int,rt:Int,lx:Short,ly:Short,rx:Short,ry:Short){sendControl(GameStreamInput.INPUT_MESSAGE,GameStreamInput.multiController(buttons,lt,rt,lx,ly,rx,ry),GameStreamInput.GAMEPAD_CHANNEL)}
+    fun sendMousePosition(x:Int,y:Int){sendControl(GameStreamInput.INPUT_MESSAGE,GameStreamInput.mousePosition(x,y,width,height),GameStreamInput.MOUSE_CHANNEL)}
+    fun sendMouseButton(button:Int,down:Boolean){sendControl(GameStreamInput.INPUT_MESSAGE,GameStreamInput.mouseButton(button,down),GameStreamInput.MOUSE_CHANNEL)}
+    fun sendVerticalScroll(amount:Int){if(amount!=0)sendControl(GameStreamInput.INPUT_MESSAGE,GameStreamInput.verticalScroll(amount),GameStreamInput.MOUSE_CHANNEL)}
+    fun sendHorizontalScroll(amount:Int){if(amount!=0)sendControl(GameStreamInput.INPUT_MESSAGE,GameStreamInput.horizontalScroll(amount),GameStreamInput.MOUSE_CHANNEL)}
+    fun sendKeyboard(packet:ByteArray){sendControl(GameStreamInput.INPUT_MESSAGE,packet,2)}
 
     private fun serverPort(transport: String?): Int? =
         transport?.let { Regex("server_port=(\\d+)").find(it)?.groupValues?.get(1)?.toIntOrNull() }

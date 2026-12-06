@@ -20,8 +20,11 @@ import android.view.ViewGroup
 import android.view.SurfaceView
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.InputDevice
 import android.view.Gravity
 import android.widget.TextView
+import android.widget.LinearLayout
+import java.util.concurrent.ConcurrentHashMap
 import android.view.SurfaceHolder
 import android.widget.FrameLayout
 import android.graphics.Color
@@ -34,8 +37,24 @@ class MainActivity : Activity() {
     private lateinit var rootLayout: FrameLayout
     private lateinit var streamSurfaceView: SurfaceView
     private lateinit var inputDiagnosticsOverlay: TextView
+    private lateinit var streamChrome: LinearLayout
+    private lateinit var streamModeLabel: TextView
+    private lateinit var streamExitButton: TextView
     @Volatile private var inputDiagnosticsEnabled = false
     private val inputDiagnosticLines = ArrayDeque<String>()
+    @Volatile private var gamepadMode = false
+    private var menuButtonDown = false
+    private var menuLongPressTriggered = false
+    private var gamepadButtons = 0
+    private var leftStickX=0f; private var leftStickY=0f; private var rightStickX=0f; private var rightStickY=0f
+    private var leftTrigger=0; private var rightTrigger=0
+    private var leftTriggerAxisUsed=false; private var rightTriggerAxisUsed=false
+    private var mouseLeftButtonDown=false
+    private var streamWidth=1920; private var streamHeight=1080
+    private var pendingMouseX=0; private var pendingMouseY=0; private var mouseMovePending=false
+    private var lastStickScrollAt=0L
+    private val menuLongPressRunnable=Runnable { if(menuButtonDown && streamClient!=null){menuLongPressTriggered=true;toggleInputMode()} }
+    private val mouseMoveRunnable=Runnable { mouseMovePending=false;streamClient?.sendMousePosition(pendingMouseX,pendingMouseY) }
     private var streamClient: NovaStreamRtspClient? = null
     private var pendingStreamStart: (() -> Unit)? = null
     private lateinit var wifiManager: WifiManager
@@ -46,7 +65,8 @@ class MainActivity : Activity() {
     @Volatile private var discoverySocket: DatagramSocket? = null
     private val discoveryExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val discovered = linkedMapOf<String, JSONObject>()
+    private val discovered = ConcurrentHashMap<String, JSONObject>()
+    private val nsdResolvedHosts = ConcurrentHashMap<String,String>()
     private val networkExecutor = Executors.newSingleThreadExecutor()
 
     @Suppress("SetJavaScriptEnabled")
@@ -110,11 +130,18 @@ class MainActivity : Activity() {
         rootLayout.addView(inputDiagnosticsOverlay, FrameLayout.LayoutParams(
             dp(420), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START
         ).apply { setMargins(dp(8), dp(8), dp(8), dp(8)) })
+        streamChrome=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL;setPadding(dp(12),dp(4),dp(8),dp(4));setBackgroundColor(Color.argb(220,9,15,30));visibility=android.view.View.GONE;isClickable=true }
+        streamModeLabel=TextView(this).apply { setTextColor(Color.WHITE);textSize=13f;setPadding(dp(8),dp(8),dp(8),dp(8));isClickable=true;setOnClickListener{toggleInputMode()} }
+        streamExitButton=TextView(this).apply { text="END SESSION  ×";setTextColor(Color.WHITE);textSize=12f;setPadding(dp(12),dp(10),dp(12),dp(10));setBackgroundColor(Color.argb(170,90,35,55));isClickable=true;setOnClickListener{stopActiveStream()} }
+        streamChrome.addView(streamModeLabel,LinearLayout.LayoutParams(0,dp(44),1f))
+        streamChrome.addView(streamExitButton,LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,dp(40)))
+        rootLayout.addView(streamChrome,FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,dp(52),Gravity.TOP))
+        updateStreamChrome()
         setContentView(rootLayout)
     }
 
     private fun sendHosts() {
-        val payload = JSONArray(discovered.values).toString()
+        val payload = JSONArray(discovered.values.sortedBy { it.optString("name") }).toString()
         mainHandler.post {
             if (::webView.isInitialized) {
                 webView.evaluateJavascript("window.novaLinkOnHosts && window.novaLinkOnHosts($payload)", null)
@@ -149,7 +176,7 @@ class MainActivity : Activity() {
             override fun onDiscoveryStopped(serviceType: String) { }
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) { }
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {
-                discovered.remove(serviceInfo.serviceName)
+                nsdResolvedHosts.remove(serviceInfo.serviceName)?.let { discovered.remove("sunshine:$it") }
                 sendHosts()
             }
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
@@ -159,6 +186,7 @@ class MainActivity : Activity() {
                         override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) { }
                         override fun onServiceResolved(info: NsdServiceInfo) {
                             val host = info.host?.hostAddress ?: return
+                            nsdResolvedHosts[info.serviceName]=host
                             // The mDNS port belongs to NovaLink's discovery advertisement,
                             // not necessarily Sunshine's HTTP control API. Always validate
                             // the PC's standard Sunshine endpoint and pass that port to pairing.
@@ -199,6 +227,7 @@ class MainActivity : Activity() {
     private fun startDiscovery() {
         stopDiscovery()
         discovered.clear()
+        nsdResolvedHosts.clear()
         sendHosts()
         startNsdDiscovery()
         discoveryRunning = true
@@ -225,7 +254,7 @@ class MainActivity : Activity() {
                 discoverySocket = activeSocket
                 val packet = DatagramPacket(query, query.size, target, 1900)
                 repeat(3) {
-                    if (!discoveryRunning) return@repeat
+                    if (!discoveryRunning) return@execute
                     activeSocket.send(packet)
                     val until = System.currentTimeMillis() + 2600
                     while (discoveryRunning && System.currentTimeMillis() < until) {
@@ -357,13 +386,18 @@ class MainActivity : Activity() {
             val riKey = ByteArray(16) { i -> riKeyHex.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
             runOnUiThread {
                 streamClient?.stop()
+                gamepadMode=false;gamepadButtons=0
+                leftStickX=0f;leftStickY=0f;rightStickX=0f;rightStickY=0f
+                leftTrigger=0;rightTrigger=0;leftTriggerAxisUsed=false;rightTriggerAxisUsed=false
+                streamWidth=width.coerceIn(640,3840);streamHeight=height.coerceIn(360,2160)
+                streamChrome.visibility=android.view.View.VISIBLE;updateStreamChrome()
                 streamSurfaceView.visibility = android.view.View.VISIBLE
                 webView.visibility = android.view.View.GONE
                 val start = {
                     try {
                         val client = NovaStreamRtspClient(
                             cleanUrl, streamSurfaceView.holder.surface,
-                            width.coerceIn(640, 3840), height.coerceIn(360, 2160),
+                            streamWidth, streamHeight,
                             fps.coerceIn(30, 120), bitrate.coerceIn(1, 200), riKey,
                             onStatus = { status ->
                                 mainHandler.post {
@@ -398,15 +432,7 @@ class MainActivity : Activity() {
             }
         }
 
-        @JavascriptInterface fun stopStream() {
-            runOnUiThread {
-                pendingStreamStart = null
-                streamClient?.stop()
-                streamClient = null
-                streamSurfaceView.visibility = android.view.View.GONE
-                webView.visibility = android.view.View.VISIBLE
-            }
-        }
+        @JavascriptInterface fun stopStream() { runOnUiThread { stopActiveStream() } }
 
         @JavascriptInterface fun isHostPaired(host: String): Boolean {
             val cleanHost = host.trim().removePrefix("[").removeSuffix("]")
@@ -449,6 +475,28 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun updateStreamChrome(){
+        if(!::streamModeLabel.isInitialized)return
+        streamModeLabel.text=if(gamepadMode) "GAMEPAD MODE  ·  Hold left Menu for 0.9s to return to Mouse Mode" else "MOUSE MODE  ·  Hold left Menu for 0.9s to switch to Gamepad Mode"
+    }
+    private fun toggleInputMode(){
+        if(streamClient==null)return
+        if(gamepadMode){sendNeutralGamepad();gamepadMode=false}
+        else {if(mouseLeftButtonDown)streamClient?.sendMouseButton(1,false);mouseLeftButtonDown=false;gamepadButtons=0;leftStickX=0f;leftStickY=0f;rightStickX=0f;rightStickY=0f;leftTrigger=0;rightTrigger=0;gamepadMode=true;sendGamepadState()}
+        updateStreamChrome()
+    }
+    private fun sendNeutralGamepad(){gamepadButtons=0;leftStickX=0f;leftStickY=0f;rightStickX=0f;rightStickY=0f;leftTrigger=0;rightTrigger=0;streamClient?.sendGamepadState(0,0,0,0,0,0,0)}
+    private fun sendGamepadState(){streamClient?.sendGamepadState(gamepadButtons,leftTrigger,rightTrigger,GameStreamInput.axisToShort(leftStickX),GameStreamInput.axisToShort(leftStickY,true),GameStreamInput.axisToShort(rightStickX),GameStreamInput.axisToShort(rightStickY,true))}
+    private fun queueMousePosition(x:Float,y:Float){val w=streamSurfaceView.width.coerceAtLeast(1);val h=streamSurfaceView.height.coerceAtLeast(1);pendingMouseX=((x/w)*(streamWidth-1)).toInt().coerceIn(0,streamWidth-1);pendingMouseY=((y/h)*(streamHeight-1)).toInt().coerceIn(0,streamHeight-1);if(!mouseMovePending){mouseMovePending=true;mainHandler.postDelayed(mouseMoveRunnable,8)}}
+    private fun sendStickScroll(x:Float,y:Float){val now=android.os.SystemClock.uptimeMillis();if(now-lastStickScrollAt<16)return;lastStickScrollAt=now;if(kotlin.math.abs(y)>0.16f)streamClient?.sendVerticalScroll((-y*8f).toInt().coerceIn(-24,24));if(kotlin.math.abs(x)>0.16f)streamClient?.sendHorizontalScroll((x*8f).toInt().coerceIn(-24,24))}
+    private fun readTrigger(event:MotionEvent,preferred:Int,fallback:Int,left:Boolean):Int{
+        var axis=preferred;var range=event.device?.getMotionRange(axis,InputDevice.SOURCE_JOYSTICK)?:event.device?.getMotionRange(axis,InputDevice.SOURCE_GAMEPAD)
+        if(range==null){axis=fallback;range=event.device?.getMotionRange(axis,InputDevice.SOURCE_JOYSTICK)?:event.device?.getMotionRange(axis,InputDevice.SOURCE_GAMEPAD)}
+        val raw=event.getAxisValue(axis)
+        if(range!=null&&range.min<0f){if(raw!=0f){if(left)leftTriggerAxisUsed=true else rightTriggerAxisUsed=true};val used=if(left)leftTriggerAxisUsed else rightTriggerAxisUsed;return if(used)GameStreamInput.triggerToByte((raw+1f)/2f)else 0}
+        return GameStreamInput.triggerToByte(raw)
+    }
+    private fun stopActiveStream(){mainHandler.removeCallbacks(mouseMoveRunnable);mouseMovePending=false;mainHandler.removeCallbacks(menuLongPressRunnable);menuButtonDown=false;if(mouseLeftButtonDown)streamClient?.sendMouseButton(1,false);mouseLeftButtonDown=false;sendNeutralGamepad();pendingStreamStart=null;streamClient?.stop();streamClient=null;gamepadMode=false;streamChrome.visibility=android.view.View.GONE;streamSurfaceView.visibility=android.view.View.GONE;webView.visibility=android.view.View.VISIBLE;updateStreamChrome()}
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun recordInputDiagnostic(message: String) {
@@ -462,6 +510,12 @@ class MainActivity : Activity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if(streamClient!=null&&streamSurfaceView.visibility==android.view.View.VISIBLE&&event.keyCode==KeyEvent.KEYCODE_MENU){
+            when(event.action){KeyEvent.ACTION_DOWN->if(!menuButtonDown&&event.repeatCount==0){menuButtonDown=true;menuLongPressTriggered=false;mainHandler.postDelayed(menuLongPressRunnable,900)};KeyEvent.ACTION_UP->{mainHandler.removeCallbacks(menuLongPressRunnable);menuButtonDown=false;if(!menuLongPressTriggered&&gamepadMode){gamepadButtons=gamepadButtons or GameStreamInput.START;sendGamepadState();gamepadButtons=gamepadButtons and GameStreamInput.START.inv();sendGamepadState()}}}
+            return true
+        }
+        if(streamClient!=null&&streamSurfaceView.visibility==android.view.View.VISIBLE&&gamepadMode){val flag=GameStreamInput.androidButtonFlag(event.keyCode);if(flag!=0){gamepadButtons=if(event.action==KeyEvent.ACTION_DOWN)gamepadButtons or flag else gamepadButtons and flag.inv();sendGamepadState()};return true}
+        if(streamClient!=null&&streamSurfaceView.visibility==android.view.View.VISIBLE&&!gamepadMode){val packet=GameStreamInput.keyboard(event.keyCode,event.action==KeyEvent.ACTION_DOWN,event.metaState);if(packet!=null&&event.action!=KeyEvent.ACTION_MULTIPLE){streamClient?.sendKeyboard(packet);return true}}
         if (inputDiagnosticsEnabled) {
             recordInputDiagnostic(
                 "KEY ${KeyEvent.keyCodeToString(event.keyCode)} ${if (event.action == KeyEvent.ACTION_DOWN) "DOWN" else "UP"} repeat=${event.repeatCount} source=0x${event.source.toString(16)} device=${event.device?.name ?: "?"}"
@@ -471,6 +525,13 @@ class MainActivity : Activity() {
     }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if(streamClient!=null&&streamSurfaceView.visibility==android.view.View.VISIBLE){
+            val joystick=event.isFromSource(InputDevice.SOURCE_JOYSTICK)||event.isFromSource(InputDevice.SOURCE_GAMEPAD)
+            if(gamepadMode){if(joystick){leftStickX=event.getAxisValue(MotionEvent.AXIS_X);leftStickY=event.getAxisValue(MotionEvent.AXIS_Y);rightStickX=event.getAxisValue(MotionEvent.AXIS_RX);rightStickY=event.getAxisValue(MotionEvent.AXIS_RY);leftTrigger=readTrigger(event,MotionEvent.AXIS_LTRIGGER,MotionEvent.AXIS_Z,true);rightTrigger=readTrigger(event,MotionEvent.AXIS_RTRIGGER,MotionEvent.AXIS_RZ,false);val hx=event.getAxisValue(MotionEvent.AXIS_HAT_X);val hy=event.getAxisValue(MotionEvent.AXIS_HAT_Y);gamepadButtons=gamepadButtons and (GameStreamInput.UP or GameStreamInput.DOWN or GameStreamInput.LEFT or GameStreamInput.RIGHT).inv();if(hy<-.5f)gamepadButtons=gamepadButtons or GameStreamInput.UP;if(hy>.5f)gamepadButtons=gamepadButtons or GameStreamInput.DOWN;if(hx<-.5f)gamepadButtons=gamepadButtons or GameStreamInput.LEFT;if(hx>.5f)gamepadButtons=gamepadButtons or GameStreamInput.RIGHT;sendGamepadState()};return true}
+            if(joystick){sendStickScroll(event.getAxisValue(MotionEvent.AXIS_RX),event.getAxisValue(MotionEvent.AXIS_RY));return true}
+            if(event.actionMasked==MotionEvent.ACTION_HOVER_MOVE){queueMousePosition(event.x,event.y);return true}
+            if(event.actionMasked==MotionEvent.ACTION_SCROLL){val v=(event.getAxisValue(MotionEvent.AXIS_VSCROLL)*120f).toInt();val h=(event.getAxisValue(MotionEvent.AXIS_HSCROLL)*120f).toInt();if(v!=0)streamClient?.sendVerticalScroll(v);if(h!=0)streamClient?.sendHorizontalScroll(h);return true}
+        }
         if (inputDiagnosticsEnabled) {
             recordInputDiagnostic(
                 "MOTION action=${event.actionMasked} source=0x${event.source.toString(16)} x=${"%.2f".format(event.getAxisValue(MotionEvent.AXIS_X))} y=${"%.2f".format(event.getAxisValue(MotionEvent.AXIS_Y))} rx=${"%.2f".format(event.getAxisValue(MotionEvent.AXIS_RX))} ry=${"%.2f".format(event.getAxisValue(MotionEvent.AXIS_RY))} z=${"%.2f".format(event.getAxisValue(MotionEvent.AXIS_Z))} rz=${"%.2f".format(event.getAxisValue(MotionEvent.AXIS_RZ))} lt=${"%.2f".format(event.getAxisValue(MotionEvent.AXIS_LTRIGGER))} rt=${"%.2f".format(event.getAxisValue(MotionEvent.AXIS_RTRIGGER))} h=${"%.2f".format(event.getAxisValue(MotionEvent.AXIS_HSCROLL))} v=${"%.2f".format(event.getAxisValue(MotionEvent.AXIS_VSCROLL))}"
@@ -480,6 +541,7 @@ class MainActivity : Activity() {
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if(streamClient!=null&&streamSurfaceView.visibility==android.view.View.VISIBLE){if(gamepadMode)return true;val overChrome=event.y<=streamChrome.height.toFloat()+dp(8);if(!overChrome){when(event.actionMasked){MotionEvent.ACTION_DOWN->{queueMousePosition(event.x,event.y);if(!mouseLeftButtonDown){streamClient?.sendMouseButton(1,true);mouseLeftButtonDown=true}};MotionEvent.ACTION_MOVE->queueMousePosition(event.x,event.y);MotionEvent.ACTION_UP,MotionEvent.ACTION_CANCEL->{queueMousePosition(event.x,event.y);if(mouseLeftButtonDown){streamClient?.sendMouseButton(1,false);mouseLeftButtonDown=false}}};return true}}
         if (inputDiagnosticsEnabled && event.actionMasked in setOf(
                 MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP,
                 MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_EXIT
@@ -493,22 +555,15 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Android API 33")
     override fun onBackPressed() {
-        if (streamClient != null || streamSurfaceView.visibility == android.view.View.VISIBLE) {
-            pendingStreamStart = null
-            streamClient?.stop()
-            streamClient = null
-            streamSurfaceView.visibility = android.view.View.GONE
-            webView.visibility = android.view.View.VISIBLE
-            return
-        }
+        if (streamClient != null || streamSurfaceView.visibility == android.view.View.VISIBLE) { stopActiveStream(); return }
         super.onBackPressed()
     }
 
     override fun onDestroy() {
         stopDiscovery()
-        streamClient?.stop()
-        streamClient = null
-        networkExecutor.shutdownNow()
+        mainHandler.removeCallbacks(mouseMoveRunnable);mainHandler.removeCallbacks(menuLongPressRunnable)
+        streamClient?.stop();streamClient=null
+        discoveryExecutor.shutdownNow();networkExecutor.shutdownNow()
         if (::webView.isInitialized) webView.destroy()
         super.onDestroy()
     }
