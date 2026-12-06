@@ -4,12 +4,12 @@ project(novastream_enet LANGUAGES C CXX)
 set(ENET_TEST OFF CACHE BOOL "" FORCE)
 set(ENET_STATIC ON CACHE BOOL "" FORCE)
 set(ENET_SHARED OFF CACHE BOOL "" FORCE)
+include(FetchContent)
 FetchContent_Declare(enet
     GIT_REPOSITORY https://github.com/zpl-c/enet.git
     GIT_TAG master
     GIT_SHALLOW TRUE
 )
-include(FetchContent)
 FetchContent_MakeAvailable(enet)
 
 add_library(novastream_enet SHARED novastream_enet.cpp)
