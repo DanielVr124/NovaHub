@@ -272,7 +272,7 @@ class NovaStreamRtspClient(
             append("a=x-nv-audio.surround.AudioQuality:0\r\n")
             append("a=x-nv-aqos.packetDuration:5\r\n")
             append("a=x-nv-general.useReliableUdp:13\r\n")
-            append("a=x-nv-general.featureFlags:0x07\r\n")
+            append("a=x-nv-general.featureFlags:135\r\n")
             append("t=0 0\r\n")
             append("m=video ${videoSocket!!.localPort} \r\n")
         }
