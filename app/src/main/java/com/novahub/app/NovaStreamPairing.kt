@@ -143,6 +143,25 @@ class NovaStreamPairing(private val context: Context) {
         val desktop = apps.firstOrNull { it.first.equals("Desktop", true) }
             ?: apps.firstOrNull { it.first.contains("desktop", true) }
             ?: throw IllegalStateException("Sunshine's app list has no Desktop entry")
+        // Match Moonlight's session lifecycle: never blindly /launch while
+        // Sunshine reports an app already running. Try /cancel first; Sunshine
+        // only terminates a session owned by this paired client. Then verify
+        // currentgame is actually zero before attempting a fresh launch.
+        val serverInfo = authenticatedGet(host, httpsPort, "/serverinfo", emptyMap(), serverCert, id, timeout = 15000)
+        val currentGame = xml(serverInfo, "currentgame").toIntOrNull()
+            ?: throw IllegalStateException("Sunshine did not report the current app state")
+        if (currentGame != 0) {
+            authenticatedGet(host, httpsPort, "/cancel", emptyMap(), serverCert, id, timeout = 30000)
+            val afterCancel = authenticatedGet(host, httpsPort, "/serverinfo", emptyMap(), serverCert, id, timeout = 15000)
+            val remainingGame = xml(afterCancel, "currentgame").toIntOrNull()
+                ?: throw IllegalStateException("Sunshine did not confirm whether the previous app stopped")
+            if (remainingGame != 0) {
+                throw IllegalStateException(
+                    "Sunshine already has an app running (app ID $remainingGame), and NovaLink could not end that session. " +
+                    "It may belong to another Moonlight device. End that stream on its original device or close the app on the PC, then retry."
+                )
+            }
+        }
         val riKey = ByteArray(16).also(rng::nextBytes)
         val riKeyId = java.nio.ByteBuffer.wrap(ByteArray(4).also(rng::nextBytes)).int and 0x7fffffff
         val params = mapOf(
