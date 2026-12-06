@@ -73,10 +73,14 @@ class NovaStreamPairing(private val context: Context) {
         check(xml(second, "paired") == "1") { "Sunshine rejected the client challenge" }
         val response = crypt(Cipher.DECRYPT_MODE, hex(xml(second, "challengeresponse")))
         check(response.size == 48) { "Invalid Sunshine challenge response" }
+        // GameStream always carries a 32-byte hash slot. SHA-1-era hosts
+        // place their 20-byte digest in that slot and zero-pad the remainder.
         val serverHash = response.copyOfRange(0, 32)
         val serverChallenge = response.copyOfRange(32, 48)
         val clientSecret = ByteArray(16).also(rng::nextBytes)
-        val clientHash = MessageDigest.getInstance("SHA-256").digest(serverChallenge + id.cert.signature + clientSecret)
+        val clientHashDigest = MessageDigest.getInstance(hashName)
+            .digest(serverChallenge + id.cert.signature + clientSecret)
+        val clientHash = ByteArray(32).also { clientHashDigest.copyInto(it) }
         val third = get(host, httpPort, "/pair", base + mapOf(
             "serverchallengeresp" to crypt(Cipher.ENCRYPT_MODE, clientHash).hex()
         ))
@@ -88,7 +92,8 @@ class NovaStreamPairing(private val context: Context) {
             initVerify(serverCert.publicKey); update(serverSecret)
         }
         check(verifyServer.verify(pairingSecret.copyOfRange(16, pairingSecret.size))) { "Sunshine certificate signature failed" }
-        val expected = MessageDigest.getInstance("SHA-256").digest(challenge + serverCert.signature + serverSecret)
+        val expectedDigest = MessageDigest.getInstance(hashName).digest(challenge + serverCert.signature + serverSecret)
+        val expected = ByteArray(32).also { expectedDigest.copyInto(it) }
         check(MessageDigest.isEqual(serverHash, expected)) { "Incorrect PIN or possible man-in-the-middle" }
 
         val signClient = Signature.getInstance("SHA256withRSA").apply { initSign(id.pair.private); update(clientSecret) }
