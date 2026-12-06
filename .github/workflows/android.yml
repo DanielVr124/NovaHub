@@ -37,20 +37,20 @@ jobs:
 
       - name: Prepare permanent signing key
         env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          NOVAHUB_SIGNING_BUNDLE: ${{ secrets.NOVAHUB_SIGNING_BUNDLE }}
         run: |
-          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "::error::Missing ANDROID_KEYSTORE_BASE64. Add the four NovaHub signing secrets in repository Settings > Secrets and variables > Actions."
+          set -euo pipefail
+          if [ -z "$NOVAHUB_SIGNING_BUNDLE" ]; then
+            echo "::error::Missing NOVAHUB_SIGNING_BUNDLE. Add the single NovaHub signing secret in repository Settings > Secrets and variables > Actions."
             exit 1
           fi
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/novahub-release.jks"
-          echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/novahub-release.jks" >> "$GITHUB_ENV"
+          echo "$NOVAHUB_SIGNING_BUNDLE" | base64 --decode > "$RUNNER_TEMP/novahub-signing-bundle.zip"
+          mkdir -p "$RUNNER_TEMP/novahub-signing"
+          unzip -q "$RUNNER_TEMP/novahub-signing-bundle.zip" -d "$RUNNER_TEMP/novahub-signing"
+          echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/novahub-signing/novahub-release.jks" >> "$GITHUB_ENV"
+          cat "$RUNNER_TEMP/novahub-signing/signing.properties" >> "$GITHUB_ENV"
 
       - name: Build signed release APK
-        env:
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           gradle --no-daemon assembleRelease -PversionCode=${{ github.run_number }}
 
