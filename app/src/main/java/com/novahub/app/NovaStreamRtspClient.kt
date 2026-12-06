@@ -1,0 +1,326 @@
+package com.novahub.app
+
+import android.media.MediaCodec
+import android.media.MediaFormat
+import android.view.Surface
+import java.io.ByteArrayOutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
+
+/**
+ * First native Sunshine RTSP/RTP video path. It negotiates the three GameStream
+ * transports, sends the video hole-punch ping, reconstructs complete H.264 frames
+ * from data shards (FEC recovery is intentionally not enabled yet), and feeds
+ * access units directly into Android's hardware MediaCodec decoder.
+ */
+class NovaStreamRtspClient(
+    private val sessionUrl: String,
+    private val surface: Surface,
+    private val width: Int,
+    private val height: Int,
+    private val fps: Int,
+    private val bitrateMbps: Int,
+    private val onStatus: (String) -> Unit,
+    private val onStats: (Long, Long) -> Unit
+) {
+    private val running = AtomicBoolean(false)
+    private var videoSocket: DatagramSocket? = null
+    private var audioSocket: DatagramSocket? = null
+    private var controlSocket: DatagramSocket? = null
+    private var decoder: MediaCodec? = null
+    private var worker: Thread? = null
+    private var pingWorker: Thread? = null
+    private val host: String
+    private val port: Int
+    private val target: String
+    private var sessionId = ""
+    private var videoServerPort = 47998
+    private var audioServerPort = 48000
+    private var pingPayload = ""
+    private var cseq = 1
+    private var packetsReceived = 0L
+    private var framesDecoded = 0L
+    private var bytesReceived = 0L
+
+    init {
+        val uri = java.net.URI(sessionUrl.replace("rtspenc://", "rtsp://"))
+        host = uri.host ?: throw IllegalArgumentException("Invalid RTSP host URL")
+        port = if (uri.port > 0) uri.port else 48010
+        target = "rtsp://$host:$port/"
+    }
+
+    fun start() {
+        check(running.compareAndSet(false, true)) { "Stream is already running" }
+        worker = thread(name = "NovaStream-RTSP", isDaemon = true) {
+            try {
+                negotiate()
+                startDecoder()
+                startPings()
+                onStatus("RTSP connected — waiting for desktop video")
+                receiveVideo()
+            } catch (e: Exception) {
+                onStatus("Stream error: ${e.message ?: e.javaClass.simpleName}")
+                stop()
+            }
+        }
+    }
+
+    fun stop() {
+        if (!running.getAndSet(false)) return
+        try { videoSocket?.close() } catch (_: Exception) {}
+        try { audioSocket?.close() } catch (_: Exception) {}
+        try { controlSocket?.close() } catch (_: Exception) {}
+        try { pingWorker?.interrupt() } catch (_: Exception) {}
+        try { decoder?.stop() } catch (_: Exception) {}
+        try { decoder?.release() } catch (_: Exception) {}
+        decoder = null
+    }
+
+    private data class RtspResponse(val status: Int, val headers: Map<String, String>, val body: String)
+
+    private fun request(method: String, path: String, headers: Map<String, String> = emptyMap(), body: String = ""): RtspResponse {
+        val socket = Socket()
+        socket.tcpNoDelay = true
+        socket.connect(InetSocketAddress(host, port), 5000)
+        socket.soTimeout = 8000
+        val seq = cseq++
+        val out = buildString {
+            append("$method $path RTSP/1.0\r\n")
+            append("CSeq: $seq\r\n")
+            append("X-GS-ClientVersion: 14\r\n")
+            append("Host: $host\r\n")
+            append("User-Agent: NovaLink/$APP_VERSION\r\n")
+            headers.forEach { (k, v) -> append("$k: $v\r\n") }
+            if (body.isNotEmpty()) {
+                append("Content-Type: application/sdp\r\n")
+                append("Content-Length: ${body.toByteArray(Charsets.UTF_8).size}\r\n")
+            }
+            append("\r\n")
+            append(body)
+        }
+        try {
+            socket.getOutputStream().write(out.toByteArray(Charsets.UTF_8))
+            socket.getOutputStream().flush()
+            val bytes = ByteArrayOutputStream()
+            val buffer = ByteArray(4096)
+            while (bytes.size() < 1024 * 1024) {
+                val count = try { socket.getInputStream().read(buffer) } catch (_: java.net.SocketTimeoutException) { break }
+                if (count < 0) break
+                bytes.write(buffer, 0, count)
+            }
+            val text = bytes.toString("UTF-8")
+            val split = text.indexOf("\r\n\r\n")
+            check(split >= 0) { "Malformed RTSP response to $method" }
+            val headerLines = text.substring(0, split).split("\r\n")
+            val status = Regex("RTSP/1\\.0\\s+(\\d+)").find(headerLines.first())?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            val map = linkedMapOf<String, String>()
+            headerLines.drop(1).forEach { line ->
+                val at = line.indexOf(':')
+                if (at > 0) map[line.substring(0, at).trim().lowercase()] = line.substring(at + 1).trim()
+            }
+            check(status in 200..299) { "$method failed: RTSP $status" }
+            return RtspResponse(status, map, text.substring(split + 4))
+        } finally { try { socket.close() } catch (_: Exception) {} }
+    }
+
+    private fun negotiate() {
+        onStatus("Negotiating Sunshine stream…")
+        request("OPTIONS", target)
+        request("DESCRIBE", target, mapOf("Accept" to "application/sdp"))
+
+        audioSocket = DatagramSocket(null).apply { reuseAddress = true; bind(InetSocketAddress(0)); soTimeout = 1000 }
+        videoSocket = DatagramSocket(null).apply { reuseAddress = true; bind(InetSocketAddress(0)); soTimeout = 1000 }
+        controlSocket = DatagramSocket(null).apply { reuseAddress = true; bind(InetSocketAddress(0)); soTimeout = 1000 }
+
+        val audio = request("SETUP", target + "streamid=audio/0/0",
+            mapOf("Transport" to "unicast;X-GS-ClientPort=${audioSocket!!.localPort}-${audioSocket!!.localPort}"))
+        sessionId = audio.headers["session"]?.substringBefore(';').orEmpty()
+        check(sessionId.isNotBlank()) { "Sunshine did not return an RTSP session ID" }
+        audioServerPort = serverPort(audio.headers["transport"]) ?: 48000
+        pingPayload = audio.headers["x-ss-ping-payload"].orEmpty()
+
+        val video = request("SETUP", target + "streamid=video/0/0",
+            mapOf("Session" to sessionId, "Transport" to "unicast;X-GS-ClientPort=${videoSocket!!.localPort}-${videoSocket!!.localPort}"))
+        videoServerPort = serverPort(video.headers["transport"]) ?: 47998
+        if (pingPayload.isBlank()) pingPayload = video.headers["x-ss-ping-payload"].orEmpty()
+
+        request("SETUP", target + "streamid=control/13/0",
+            mapOf("Session" to sessionId, "Transport" to "unicast;X-GS-ClientPort=${controlSocket!!.localPort}-${controlSocket!!.localPort}"))
+
+        val localIp = DatagramSocket().use { socket ->
+            socket.connect(InetAddress.getByName(host), videoServerPort)
+            socket.localAddress.hostAddress ?: "0.0.0.0"
+        }
+        val sdp = buildString {
+            append("v=0\r\n")
+            append("o=android 0 14 IN IP4 $localIp\r\n")
+            append("s=NVIDIA Streaming Client\r\n")
+            append("a=x-ml-general.featureFlags:3\r\n")
+            append("a=x-ss-general.encryptionEnabled:0\r\n")
+            append("a=x-nv-video[0].clientViewportWd:$width\r\n")
+            append("a=x-nv-video[0].clientViewportHt:$height\r\n")
+            append("a=x-nv-video[0].maxFPS:$fps\r\n")
+            append("a=x-nv-video[0].packetSize:1392\r\n")
+            append("a=x-nv-video[0].rateControlMode:4\r\n")
+            append("a=x-nv-video[0].timeoutLengthMs:7000\r\n")
+            append("a=x-nv-video[0].framesWithInvalidRefThreshold:0\r\n")
+            append("a=x-nv-video[0].initialBitrateKbps:${bitrateMbps * 800}\r\n")
+            append("a=x-nv-video[0].initialPeakBitrateKbps:${bitrateMbps * 800}\r\n")
+            append("a=x-nv-vqos[0].bw.maximumBitrateKbps:${bitrateMbps * 1000}\r\n")
+            append("a=x-ml-video.configuredBitrateKbps:${bitrateMbps * 1000}\r\n")
+            append("a=x-nv-vqos[0].fec.enable:1\r\n")
+            append("a=x-nv-vqos[0].fec.minRequiredFecPackets:2\r\n")
+            append("a=x-nv-video[0].videoEncoderSlicesPerFrame:1\r\n")
+            append("a=x-nv-video[0].maxNumReferenceFrames:1\r\n")
+            append("a=x-nv-vqos[0].bitStreamFormat:0\r\n")
+            append("a=x-nv-video[0].dynamicRangeMode:0\r\n")
+            append("a=x-nv-video[0].encoderCscMode:2\r\n")
+            append("a=x-nv-audio.surround.numChannels:2\r\n")
+            append("a=x-nv-audio.surround.channelMask:3\r\n")
+            append("a=x-nv-audio.surround.AudioQuality:0\r\n")
+            append("a=x-nv-aqos.packetDuration:5\r\n")
+            append("a=x-nv-general.useReliableUdp:13\r\n")
+            append("a=x-nv-general.featureFlags:0x07\r\n")
+            append("t=0 0\r\n")
+            append("m=video ${videoSocket!!.localPort} \r\n")
+        }
+        request("ANNOUNCE", target + "streamid=control/13/0",
+            mapOf("Session" to sessionId), sdp)
+        request("PLAY", target, mapOf("Session" to sessionId))
+    }
+
+    private fun serverPort(transport: String?): Int? =
+        transport?.let { Regex("server_port=(\\d+)").find(it)?.groupValues?.get(1)?.toIntOrNull() }
+
+    private fun startDecoder() {
+        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, width * height)
+            setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+        }
+        decoder = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
+            configure(format, surface, null, 0)
+            start()
+        }
+    }
+
+    private fun startPings() {
+        pingWorker = thread(name = "NovaStream-Ping", isDaemon = true) {
+            var seq = 0
+            val payload = ByteArray(20)
+            val token = pingPayload.toByteArray(Charsets.US_ASCII).copyOf(16)
+            while (running.get()) {
+                try {
+                    if (pingPayload.isNotBlank()) {
+                        System.arraycopy(token, 0, payload, 0, 16)
+                        ByteBuffer.wrap(payload, 16, 4).order(ByteOrder.BIG_ENDIAN).putInt(seq++)
+                        val packet = DatagramPacket(payload, payload.size, InetAddress.getByName(host), videoServerPort)
+                        videoSocket?.send(packet)
+                    } else {
+                        val legacy = "PING".toByteArray()
+                        videoSocket?.send(DatagramPacket(legacy, legacy.size, InetAddress.getByName(host), videoServerPort))
+                    }
+                    Thread.sleep(500)
+                } catch (_: Exception) { if (running.get()) Thread.sleep(100) }
+            }
+        }
+    }
+
+    private data class VideoShard(val index: Int, val payload: ByteArray)
+    private data class VideoBlock(val expected: Int, val shards: MutableMap<Int, VideoShard> = mutableMapOf())
+    private data class VideoFrame(val blockCount: Int, val blocks: MutableMap<Int, VideoBlock> = mutableMapOf())
+
+    private fun receiveVideo() {
+        val frames = linkedMapOf<Int, VideoFrame>()
+        val socket = videoSocket ?: return
+        val packetBuffer = ByteArray(2048)
+        var lastStats = System.currentTimeMillis()
+        while (running.get()) {
+            try {
+                val packet = DatagramPacket(packetBuffer, packetBuffer.size)
+                socket.receive(packet)
+                val data = packet.data.copyOf(packet.length)
+                if (data.size < 32 || (data[0].toInt() and 0x10) == 0) continue
+                packetsReceived++
+                bytesReceived += data.size
+                val frameId = leInt(data, 20)
+                val multi = data[27].toInt() and 0xff
+                val blockIndex = (multi ushr 4) and 0x03
+                val blockCount = ((multi ushr 6) and 0x03) + 1
+                val fec = leInt(data, 28)
+                val shardIndex = (fec ushr 12) and 0x3ff
+                val dataShards = (fec ushr 22) and 0x3ff
+                if (dataShards <= 0 || shardIndex >= dataShards) continue
+                val frame = frames.getOrPut(frameId) { VideoFrame(blockCount) }
+                val block = frame.blocks.getOrPut(blockIndex) { VideoBlock(dataShards) }
+                block.shards[shardIndex] = VideoShard(shardIndex, data.copyOfRange(32, data.size))
+                val complete = frame.blocks.size == frame.blockCount &&
+                    (0 until frame.blockCount).all { index ->
+                        val b = frame.blocks[index]
+                        b != null && b.shards.size >= b.expected
+                    }
+                if (complete) {
+                    val accessUnit = ByteArrayOutputStream()
+                    for (index in 0 until frame.blockCount) {
+                        val b = frame.blocks[index]!!
+                        for (shard in 0 until b.expected) accessUnit.write(b.shards[shard]!!.payload)
+                    }
+                    val bytes = accessUnit.toByteArray()
+                    if (bytes.size > 8) {
+                        val lastLen = ByteBuffer.wrap(bytes, 4, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xffff
+                        val trim = if (lastLen in 1 until 1376) bytes.size - (1376 - lastLen) else bytes.size
+                        val end = trim.coerceIn(8, bytes.size)
+                        queueFrame(bytes.copyOfRange(8, end), frameId)
+                    }
+                    frames.remove(frameId)
+                }
+                if (frames.size > 12) frames.remove(frames.keys.first())
+                val now = System.currentTimeMillis()
+                if (now - lastStats >= 1000) {
+                    onStats(packetsReceived, bytesReceived)
+                    lastStats = now
+                }
+            } catch (_: java.net.SocketTimeoutException) {
+                val now = System.currentTimeMillis()
+                if (now - lastStats >= 1000) {
+                    onStats(packetsReceived, bytesReceived)
+                    lastStats = now
+                }
+            } catch (e: Exception) {
+                if (running.get()) onStatus("Video receiver: ${e.message ?: "network error"}")
+            }
+        }
+    }
+
+    private fun queueFrame(bytes: ByteArray, frameIndex: Int) {
+        val codec = decoder ?: return
+        val inputIndex = codec.dequeueInputBuffer(0)
+        if (inputIndex >= 0) {
+            val input = codec.getInputBuffer(inputIndex) ?: return
+            input.clear()
+            if (bytes.size <= input.remaining()) {
+                input.put(bytes)
+                val pts = frameIndex.toLong() * 1_000_000L / fps.coerceAtLeast(1)
+                codec.queueInputBuffer(inputIndex, 0, bytes.size, pts, 0)
+            } else {
+                codec.queueInputBuffer(inputIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+            }
+        }
+        val info = MediaCodec.BufferInfo()
+        var output = codec.dequeueOutputBuffer(info, 0)
+        while (output >= 0) {
+            codec.releaseOutputBuffer(output, true)
+            framesDecoded++
+            output = codec.dequeueOutputBuffer(info, 0)
+        }
+    }
+
+    private fun leInt(data: ByteArray, offset: Int): Int =
+        ByteBuffer.wrap(data, offset, 4).order(ByteOrder.LITTLE_ENDIAN).int
+}
