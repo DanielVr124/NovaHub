@@ -162,12 +162,22 @@ class NovaStreamPairing(private val context: Context) {
         val sessionUrl = xml(launchXml, "sessionUrl0").trim()
         // Sunshine may return plain or encrypted RTSP URLs. Moonlight accepts
         // both; NovaStreamRtspClient normalizes rtspenc:// for the RTSP socket.
+        // Include the GameStream status message when a server returns HTTP 200
+        // with an empty session URL, so the actual launch rejection is visible.
+        val launchStatus = Regex("<root[^>]*\\bstatus_code=\"(\\d+)\"", RegexOption.IGNORE_CASE)
+            .find(launchXml)?.groupValues?.get(1)?.toIntOrNull()
+        val launchMessage = statusMessage(launchXml)
         val sessionUri = try { java.net.URI(sessionUrl) } catch (_: Exception) { null }
         check(
             sessionUri != null &&
                 (sessionUri.scheme.equals("rtsp", true) || sessionUri.scheme.equals("rtspenc", true)) &&
                 !sessionUri.host.isNullOrBlank()
-        ) { "Sunshine did not return a usable RTSP session URL (sessionUrl0 was ${sessionUrl.ifBlank { "<empty>" }})" }
+        ) {
+            "Sunshine did not return a usable RTSP session URL " +
+                "(GameStream status=${launchStatus ?: "unknown"}" +
+                "${if (launchMessage.isNotBlank()) ", message=$launchMessage" else ""}; " +
+                "sessionUrl0 was ${sessionUrl.ifBlank { "<empty>" }})"
+        }
         return JSONObject().put("ok", true).put("host", host).put("app", desktop.first)
             .put("appid", desktop.second).put("sessionUrl", sessionUrl)
             .put("rikey", riKey.hex()).put("rikeyid", riKeyId)
@@ -269,6 +279,16 @@ class NovaStreamPairing(private val context: Context) {
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 throw IllegalStateException("Sunshine HTTPS ${response.code}: ${response.message}")
+            }
+            // GameStream endpoints often report application failures inside an
+            // HTTP 200 XML response. Moonlight checks root@status_code; without
+            // this check NovaLink mistakes an error document for a successful
+            // launch and later reports only that sessionUrl0 is empty.
+            val appStatus = Regex("<root[^>]*\\bstatus_code=\"(\\d+)\"", RegexOption.IGNORE_CASE)
+                .find(body)?.groupValues?.get(1)?.toIntOrNull()
+            if (appStatus != null && appStatus != 200) {
+                val message = statusMessage(body).ifBlank { "No status message" }
+                throw IllegalStateException("Sunshine GameStream API rejected $path (status $appStatus): $message")
             }
             body
         } finally {
