@@ -84,6 +84,7 @@ class NovaStreamRtspClient(
         try { audioSocket?.close() } catch (_: Exception) {}
         try { controlSocket?.close() } catch (_: Exception) {}
         try { pingWorker?.interrupt() } catch (_: Exception) {}
+        try { if (pingWorker !== Thread.currentThread()) pingWorker?.join(500) } catch (_: Exception) {}
         if (enetHandle != 0L) {
             try { NovaStreamEnet.nativeClose(enetHandle) } catch (_: Exception) {}
             enetHandle = 0L
