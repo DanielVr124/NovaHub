@@ -227,7 +227,7 @@ class NovaStreamPairing(private val context: Context) {
             .header("User-Agent", "NovaLink/$APP_VERSION")
             .build()
 
-        client.newCall(request).execute().use { response ->
+        return client.newCall(request).execute().use { response ->
             val body = response.body?.string().orEmpty().take(65536)
             check(response.isSuccessful) {
                 "Sunshine HTTPS ${response.code}: ${xml(body, "status_message").ifBlank { response.message }}"
