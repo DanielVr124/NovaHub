@@ -39,6 +39,7 @@ class NovaStreamRtspClient(
     private var decoder: MediaCodec? = null
     private var worker: Thread? = null
     private var pingWorker: Thread? = null
+    private var enetServiceWorker: Thread? = null
     private val host: String
     private val port: Int
     private val target: String
@@ -86,6 +87,9 @@ class NovaStreamRtspClient(
         try { controlSocket?.close() } catch (_: Exception) {}
         try { pingWorker?.interrupt() } catch (_: Exception) {}
         try { if (pingWorker !== Thread.currentThread()) pingWorker?.join(500) } catch (_: Exception) {}
+        try { enetServiceWorker?.interrupt() } catch (_: Exception) {}
+        try { if (enetServiceWorker !== Thread.currentThread()) enetServiceWorker?.join(300) } catch (_: Exception) {}
+        enetServiceWorker = null
         synchronized(controlSendLock) { if(enetHandle!=0L){try{NovaStreamEnet.nativeClose(enetHandle)}catch(_:Exception){};enetHandle=0L} }
         try { decoder?.stop() } catch (_: Exception) {}
         try { decoder?.release() } catch (_: Exception) {}
@@ -177,6 +181,7 @@ class NovaStreamRtspClient(
         request("PLAY", target, mapOf("Session" to sessionId))
         enetHandle = NovaStreamEnet.nativeConnect(host, controlServerPort, 0x30, connectData)
         check(enetHandle != 0L) { "Could not establish Sunshine's reliable-UDP control channel" }
+        startEnetService()
         sendControl(0x0302, byteArrayOf(0, 0))
         sendControl(0x0307, byteArrayOf(0))
     }
@@ -211,6 +216,25 @@ class NovaStreamRtspClient(
         }
     }
 
+    /**
+     * ENet must be serviced continuously so ACKs and retransmissions are not
+     * held until the much slower keepalive timer. A short blocking poll keeps
+     * reliable mouse/gamepad input responsive without busy-spinning.
+     */
+    private fun startEnetService() {
+        val handle = enetHandle
+        enetServiceWorker = thread(name = "NovaStream-ENet-Service", isDaemon = true) {
+            while (running.get() && enetHandle == handle) {
+                try {
+                    NovaStreamEnet.nativeService(handle, 3)
+                } catch (e: Exception) {
+                    if (running.get()) onStatus("ENet service error: ${e.message ?: "connection error"}")
+                    break
+                }
+            }
+        }
+    }
+
     private fun startPings() {
         pingWorker = thread(name = "NovaStream-Ping", isDaemon = true) {
             var seq = 0
@@ -235,7 +259,6 @@ class NovaStreamRtspClient(
                     }
                     if (enetHandle != 0L) {
                         sendControl(0x0200, ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putInt(4).putInt(0).array())
-                        NovaStreamEnet.nativeService(enetHandle, 0)
                     }
                     Thread.sleep(100)
                 } catch (_: Exception) { if (running.get()) Thread.sleep(100) }
