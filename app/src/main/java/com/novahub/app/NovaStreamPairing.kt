@@ -234,7 +234,6 @@ class NovaStreamPairing(private val context: Context) {
             .readTimeout(timeout.toLong(), TimeUnit.MILLISECONDS)
             .connectTimeout(5, TimeUnit.SECONDS)
             .proxy(Proxy.NO_PROXY)
-            .fastFallback(false)
             .build()
 
         // This mirrors NvHTTP.performAndroidTlsHack(): initialize a fresh TLS
@@ -258,12 +257,15 @@ class NovaStreamPairing(private val context: Context) {
             .addQueryParameter("uuid", java.util.UUID.randomUUID().toString())
 
         val request = Request.Builder().url(urlBuilder.build()).get().build()
-        return requestClient.newCall(request).execute().use { response ->
+        val response: okhttp3.Response = requestClient.newCall(request).execute()
+        try {
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 throw IllegalStateException("Sunshine HTTPS ${response.code}: ${response.message}")
             }
             body
+        } finally {
+            response.close()
         }
     }
 
