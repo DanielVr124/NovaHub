@@ -57,6 +57,7 @@ class MainActivity : Activity() {
     private val mouseMoveRunnable=Runnable { mouseMovePending=false;streamClient?.sendMousePosition(pendingMouseX,pendingMouseY) }
     private var streamClient: NovaStreamRtspClient? = null
     private var pendingStreamStart: (() -> Unit)? = null
+    private var currentStreamStarter: (() -> Unit)? = null
     private lateinit var wifiManager: WifiManager
     private lateinit var nsdManager: NsdManager
     private var nsdDiscoveryListener: NsdManager.DiscoveryListener? = null
@@ -92,8 +93,10 @@ class MainActivity : Activity() {
             }
             override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) { }
             override fun surfaceDestroyed(holder: SurfaceHolder) {
+                val restart = currentStreamStarter
                 streamClient?.stop()
                 streamClient = null
+                pendingStreamStart = restart
             }
         })
 
@@ -402,8 +405,14 @@ class MainActivity : Activity() {
                             onStatus = { status ->
                                 mainHandler.post {
                                     if (status.startsWith("Stream error:")) {
+                                        currentStreamStarter = null
+                                        pendingStreamStart = null
+                                        streamClient = null
+                                        gamepadMode = false
+                                        streamChrome.visibility = android.view.View.GONE
                                         streamSurfaceView.visibility = android.view.View.GONE
                                         webView.visibility = android.view.View.VISIBLE
+                                        updateStreamChrome()
                                     }
                                     if (::webView.isInitialized) webView.evaluateJavascript(
                                         "window.novaLinkOnStreamState && window.novaLinkOnStreamState(" + JSONObject.quote(status) + ")", null
@@ -428,6 +437,7 @@ class MainActivity : Activity() {
                         )
                     }
                 }
+                currentStreamStarter = start
                 if (streamSurfaceView.holder.surface.isValid) start() else pendingStreamStart = start
             }
         }
@@ -496,7 +506,7 @@ class MainActivity : Activity() {
         if(range!=null&&range.min<0f){if(raw!=0f){if(left)leftTriggerAxisUsed=true else rightTriggerAxisUsed=true};val used=if(left)leftTriggerAxisUsed else rightTriggerAxisUsed;return if(used)GameStreamInput.triggerToByte((raw+1f)/2f)else 0}
         return GameStreamInput.triggerToByte(raw)
     }
-    private fun stopActiveStream(){mainHandler.removeCallbacks(mouseMoveRunnable);mouseMovePending=false;mainHandler.removeCallbacks(menuLongPressRunnable);menuButtonDown=false;if(mouseLeftButtonDown)streamClient?.sendMouseButton(1,false);mouseLeftButtonDown=false;sendNeutralGamepad();pendingStreamStart=null;streamClient?.stop();streamClient=null;gamepadMode=false;streamChrome.visibility=android.view.View.GONE;streamSurfaceView.visibility=android.view.View.GONE;webView.visibility=android.view.View.VISIBLE;updateStreamChrome()}
+    private fun stopActiveStream(){mainHandler.removeCallbacks(mouseMoveRunnable);mouseMovePending=false;mainHandler.removeCallbacks(menuLongPressRunnable);menuButtonDown=false;currentStreamStarter=null;pendingStreamStart=null;if(mouseLeftButtonDown)streamClient?.sendMouseButton(1,false);mouseLeftButtonDown=false;sendNeutralGamepad();streamClient?.stop();streamClient=null;gamepadMode=false;streamChrome.visibility=android.view.View.GONE;streamSurfaceView.visibility=android.view.View.GONE;webView.visibility=android.view.View.VISIBLE;updateStreamChrome()}
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun recordInputDiagnostic(message: String) {
@@ -514,7 +524,10 @@ class MainActivity : Activity() {
             when(event.action){KeyEvent.ACTION_DOWN->if(!menuButtonDown&&event.repeatCount==0){menuButtonDown=true;menuLongPressTriggered=false;mainHandler.postDelayed(menuLongPressRunnable,900)};KeyEvent.ACTION_UP->{mainHandler.removeCallbacks(menuLongPressRunnable);menuButtonDown=false;if(!menuLongPressTriggered&&gamepadMode){gamepadButtons=gamepadButtons or GameStreamInput.START;sendGamepadState();gamepadButtons=gamepadButtons and GameStreamInput.START.inv();sendGamepadState()}}}
             return true
         }
-        if(streamClient!=null&&streamSurfaceView.visibility==android.view.View.VISIBLE&&gamepadMode){val flag=GameStreamInput.androidButtonFlag(event.keyCode);if(flag!=0){gamepadButtons=if(event.action==KeyEvent.ACTION_DOWN)gamepadButtons or flag else gamepadButtons and flag.inv();sendGamepadState()};return true}
+        if(streamClient!=null&&streamSurfaceView.visibility==android.view.View.VISIBLE&&gamepadMode){
+            if(event.keyCode==KeyEvent.KEYCODE_BUTTON_L2){leftTrigger=if(event.action==KeyEvent.ACTION_DOWN)255 else 0;sendGamepadState();return true}
+            if(event.keyCode==KeyEvent.KEYCODE_BUTTON_R2){rightTrigger=if(event.action==KeyEvent.ACTION_DOWN)255 else 0;sendGamepadState();return true}
+            val flag=GameStreamInput.androidButtonFlag(event.keyCode);if(flag!=0){gamepadButtons=if(event.action==KeyEvent.ACTION_DOWN)gamepadButtons or flag else gamepadButtons and flag.inv();sendGamepadState()};return true}
         if(streamClient!=null&&streamSurfaceView.visibility==android.view.View.VISIBLE&&!gamepadMode){val packet=GameStreamInput.keyboard(event.keyCode,event.action==KeyEvent.ACTION_DOWN,event.metaState);if(packet!=null&&event.action!=KeyEvent.ACTION_MULTIPLE){streamClient?.sendKeyboard(packet);return true}}
         if (inputDiagnosticsEnabled) {
             recordInputDiagnostic(
@@ -541,7 +554,7 @@ class MainActivity : Activity() {
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        if(streamClient!=null&&streamSurfaceView.visibility==android.view.View.VISIBLE){if(gamepadMode)return true;val overChrome=event.y<=streamChrome.height.toFloat()+dp(8);if(!overChrome){when(event.actionMasked){MotionEvent.ACTION_DOWN->{queueMousePosition(event.x,event.y);if(!mouseLeftButtonDown){streamClient?.sendMouseButton(1,true);mouseLeftButtonDown=true}};MotionEvent.ACTION_MOVE->queueMousePosition(event.x,event.y);MotionEvent.ACTION_UP,MotionEvent.ACTION_CANCEL->{queueMousePosition(event.x,event.y);if(mouseLeftButtonDown){streamClient?.sendMouseButton(1,false);mouseLeftButtonDown=false}}};return true}}
+        if(streamClient!=null&&streamSurfaceView.visibility==android.view.View.VISIBLE){val overChrome=event.y<=streamChrome.height.toFloat()+dp(8);if(gamepadMode){if(overChrome)return super.dispatchTouchEvent(event);return true}if(!overChrome){when(event.actionMasked){MotionEvent.ACTION_DOWN->{queueMousePosition(event.x,event.y);if(!mouseLeftButtonDown){streamClient?.sendMouseButton(1,true);mouseLeftButtonDown=true}};MotionEvent.ACTION_MOVE->queueMousePosition(event.x,event.y);MotionEvent.ACTION_UP,MotionEvent.ACTION_CANCEL->{queueMousePosition(event.x,event.y);if(mouseLeftButtonDown){streamClient?.sendMouseButton(1,false);mouseLeftButtonDown=false}}};return true}}
         if (inputDiagnosticsEnabled && event.actionMasked in setOf(
                 MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP,
                 MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_EXIT
@@ -551,6 +564,11 @@ class MainActivity : Activity() {
             )
         }
         return super.dispatchTouchEvent(event)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus && gamepadMode) sendNeutralGamepad()
     }
 
     @Deprecated("Deprecated in Android API 33")
