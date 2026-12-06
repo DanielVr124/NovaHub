@@ -11,6 +11,7 @@ import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.math.BigInteger
 import java.net.HttpURLConnection
+import java.net.Proxy
 import java.net.URL
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -21,6 +22,10 @@ import java.util.Date
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
 import javax.net.ssl.*
+import okhttp3.HttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.util.concurrent.TimeUnit
 
 /** Native GameStream pairing. The Sunshine certificate is pinned before mutual-TLS verification. */
 class NovaStreamPairing(private val context: Context) {
@@ -174,43 +179,66 @@ class NovaStreamPairing(private val context: Context) {
 
     private fun authenticatedGet(host: String, port: Int, path: String, params: Map<String, String>,
                                  server: X509Certificate, id: Identity, timeout: Int = 10000): String {
-        // Match Moonlight Android: always present the paired client certificate.
-        // The platform KeyManagerFactory may decline a self-signed client cert
-        // when Sunshine's TLS CertificateRequest has an empty CA issuer list.
-        val km = clientKeyManager(id)
-        val trust = object : X509TrustManager {
-            override fun getAcceptedIssuers() = arrayOf(server)
-            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+        // Use the same OkHttp request stack as Moonlight Android's NvHTTP.
+        // Sunshine's self-signed host certificate is trusted only when it exactly
+        // matches the certificate saved during pairing, and the paired client
+        // certificate is always presented during mutual TLS.
+        val keyManager = clientKeyManager(id)
+        val trustManager = object : X509TrustManager {
+            override fun getAcceptedIssuers() = emptyArray<X509Certificate>()
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                throw IllegalStateException("Unexpected client-trust validation")
+            }
             override fun checkServerTrusted(chain: Array<out X509Certificate>, authType: String?) {
-                check(chain.any { MessageDigest.isEqual(it.encoded, server.encoded) }) { "Sunshine certificate changed after pairing" }
+                if (chain.size != 1 || !MessageDigest.isEqual(chain[0].encoded, server.encoded)) {
+                    throw java.security.cert.CertificateException("Sunshine certificate changed after pairing")
+                }
             }
         }
-        val tls = SSLContext.getInstance("TLS").apply { init(arrayOf<KeyManager>(km), arrayOf<TrustManager>(trust), rng) }
-        val base = mapOf("uniqueid" to id.uniqueId) + params +
-            ("uuid" to java.util.UUID.randomUUID().toString().replace("-", "").uppercase())
-        val c = URL("https://${urlHost(host)}:$port$path?${query(base)}").openConnection(java.net.Proxy.NO_PROXY) as HttpsURLConnection
-        c.sslSocketFactory = tls.socketFactory
-        // Sunshine's self-signed GameStream certificate commonly has no SAN.
-        // HostnameVerifier's default DNS/IP check therefore rejects it even
-        // though the custom trust manager has pinned the exact pairing certificate.
-        c.hostnameVerifier = javax.net.ssl.HostnameVerifier { _, session ->
+        val tls = SSLContext.getInstance("TLS").apply {
+            init(arrayOf<KeyManager>(keyManager), arrayOf<TrustManager>(trustManager), SecureRandom())
+        }
+        val hostnameVerifier = HostnameVerifier { _, session ->
             try {
-                session.peerCertificates.firstOrNull()?.let { peer ->
-                    peer is X509Certificate && MessageDigest.isEqual(peer.encoded, server.encoded)
-                } == true
+                val peer = session.peerCertificates
+                peer.size == 1 && peer[0] is X509Certificate &&
+                    MessageDigest.isEqual((peer[0] as X509Certificate).encoded, server.encoded)
             } catch (_: Exception) { false }
         }
-        c.connectTimeout = 6000; c.readTimeout = timeout; c.requestMethod = "GET"
-        c.setRequestProperty("User-Agent", "NovaLink/$APP_VERSION")
-        return try {
-            val status = c.responseCode
-            val body = (if (status in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText().take(65536) }.orEmpty()
-            check(status in 200..299) { "Sunshine HTTPS $status: ${xml(body, "status_message")}" }
-            val appStatus = Regex("<root[^>]*status_code=\"(\\d+)\"", RegexOption.IGNORE_CASE)
+        val client = OkHttpClient.Builder()
+            .sslSocketFactory(tls.socketFactory, trustManager)
+            .hostnameVerifier(hostnameVerifier)
+            .proxy(Proxy.NO_PROXY)
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(timeout.toLong(), TimeUnit.MILLISECONDS)
+            .build()
+
+        val urlBuilder = HttpUrl.Builder()
+            .scheme("https")
+            .host(host)
+            .port(port)
+            .addPathSegments(path.trimStart('/'))
+            .addQueryParameter("uniqueid", id.uniqueId)
+            .addQueryParameter("uuid", java.util.UUID.randomUUID().toString())
+        params.forEach { (name, value) -> urlBuilder.addQueryParameter(name, value) }
+        val request = Request.Builder()
+            .url(urlBuilder.build())
+            .get()
+            .header("User-Agent", "NovaLink/$APP_VERSION")
+            .build()
+
+        client.newCall(request).execute().use { response ->
+            val body = response.body?.string().orEmpty().take(65536)
+            check(response.isSuccessful) {
+                "Sunshine HTTPS ${response.code}: ${xml(body, "status_message").ifBlank { response.message }}"
+            }
+            val appStatus = Regex("<root[^>]*status_code=\\"(\\d+)\\"", RegexOption.IGNORE_CASE)
                 .find(body)?.groupValues?.get(1)?.toIntOrNull()
-            check(appStatus == null || appStatus == 200) { "Sunshine rejected the request (status $appStatus): ${xml(body, "status_message")}" }
+            check(appStatus == null || appStatus == 200) {
+                "Sunshine rejected the request (status $appStatus): ${xml(body, "status_message")}"
+            }
             body
-        } finally { c.disconnect() }
+        }
     }
 
     private fun identity(): Identity {
