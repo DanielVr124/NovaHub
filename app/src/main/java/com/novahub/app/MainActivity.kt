@@ -3,6 +3,8 @@ package com.novahub.app
 import android.app.Activity
 import android.content.Context
 import android.net.wifi.WifiManager
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -30,6 +32,8 @@ class MainActivity : Activity() {
     private var streamClient: NovaStreamRtspClient? = null
     private var pendingStreamStart: (() -> Unit)? = null
     private lateinit var wifiManager: WifiManager
+    private lateinit var nsdManager: NsdManager
+    private var nsdDiscoveryListener: NsdManager.DiscoveryListener? = null
     private var multicastLock: WifiManager.MulticastLock? = null
     @Volatile private var discoveryRunning = false
     @Volatile private var discoverySocket: DatagramSocket? = null
@@ -44,6 +48,7 @@ class MainActivity : Activity() {
         window.statusBarColor = Color.rgb(8, 11, 24)
         window.navigationBarColor = Color.rgb(8, 11, 24)
         wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+        nsdManager = getSystemService(Context.NSD_SERVICE) as NsdManager
 
         rootLayout = FrameLayout(this)
         streamSurfaceView = SurfaceView(this).apply {
@@ -99,11 +104,61 @@ class MainActivity : Activity() {
     }
 
     private fun stopDiscovery() {
+        nsdDiscoveryListener?.let {
+            try { nsdManager.stopServiceDiscovery(it) } catch (_: Exception) { }
+        }
+        nsdDiscoveryListener = null
         discoveryRunning = false
         try { discoverySocket?.close() } catch (_: Exception) { }
         discoverySocket = null
         try { multicastLock?.let { if (it.isHeld) it.release() } } catch (_: Exception) { }
         multicastLock = null
+    }
+
+    /**
+     * Preserve NovaLink's original mDNS discovery path. The PC host previously
+     * advertised _nvstream._tcp.; keep listening for it while SSDP searches
+     * directly for Sunshine so either discovery route can populate the list.
+     */
+    private fun startNsdDiscovery() {
+        val listener = object : NsdManager.DiscoveryListener {
+            override fun onDiscoveryStarted(serviceType: String) { }
+            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                try { nsdManager.stopServiceDiscovery(this) } catch (_: Exception) { }
+                if (nsdDiscoveryListener === this) nsdDiscoveryListener = null
+            }
+            override fun onDiscoveryStopped(serviceType: String) { }
+            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) { }
+            override fun onServiceLost(serviceInfo: NsdServiceInfo) {
+                discovered.remove(serviceInfo.serviceName)
+                sendHosts()
+            }
+            override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                if (!serviceInfo.serviceType.contains("_nvstream._tcp", ignoreCase = true)) return
+                try {
+                    nsdManager.resolveService(serviceInfo, object : NsdManager.ResolveListener {
+                        override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) { }
+                        override fun onServiceResolved(info: NsdServiceInfo) {
+                            val host = info.host?.hostAddress ?: return
+                            val item = JSONObject()
+                                .put("id", info.serviceName)
+                                .put("name", info.serviceName.removeSuffix("._nvstream._tcp"))
+                                .put("host", host)
+                                .put("port", info.port)
+                                .put("source", "discovered")
+                            discovered[info.serviceName] = item
+                            sendHosts()
+                        }
+                    })
+                } catch (_: Exception) { }
+            }
+        }
+        nsdDiscoveryListener = listener
+        try {
+            nsdManager.discoverServices("_nvstream._tcp.", NsdManager.PROTOCOL_DNS_SD, listener)
+        } catch (_: Exception) {
+            nsdDiscoveryListener = null
+        }
     }
 
     /**
@@ -115,6 +170,7 @@ class MainActivity : Activity() {
         stopDiscovery()
         discovered.clear()
         sendHosts()
+        startNsdDiscovery()
         discoveryRunning = true
         try {
             multicastLock = wifiManager.createMulticastLock("NovaLink-Sunshine-Discovery").apply {
