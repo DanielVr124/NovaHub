@@ -102,10 +102,15 @@ class NovaStreamPairing(private val context: Context) {
         ))
         check(xml(fourth, "paired") == "1") { "Sunshine did not authorize NovaLink" }
 
+        // Sunshine registers the client at clientpairingsecret. Persist the already
+        // cryptographically verified server certificate at this point, before the
+        // optional mutual-TLS confirmation. If that final confirmation is interrupted
+        // or rejected, NovaLink must still remember the client Sunshine has registered.
+        context.getSharedPreferences(PREFS, 0).edit()
+            .putString("host:$host", Base64.encodeToString(serverCert.encoded, Base64.NO_WRAP)).commit()
+
         val final = getPinned(host, httpsPort, "/pair", base + mapOf("phrase" to "pairchallenge"), serverCert, id)
         check(xml(final, "paired") == "1") { "Mutual TLS pairing verification failed" }
-        context.getSharedPreferences(PREFS, 0).edit()
-            .putString("host:$host", Base64.encodeToString(serverCert.encoded, Base64.NO_WRAP)).apply()
         return JSONObject().put("ok", true).put("paired", true).put("host", host)
             .put("message", "NovaLink successfully paired with Sunshine")
     }
