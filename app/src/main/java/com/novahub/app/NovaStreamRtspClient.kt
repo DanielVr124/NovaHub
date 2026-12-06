@@ -151,19 +151,19 @@ class NovaStreamRtspClient(
         controlSocket = DatagramSocket(null).apply { reuseAddress = true; bind(InetSocketAddress(0)); soTimeout = 1000 }
 
         val audio = request("SETUP", target + "streamid=audio/0/0",
-            mapOf("Transport" to "unicast;X-GS-ClientPort=${audioSocket!!.localPort}-${audioSocket!!.localPort}"))
+            mapOf("Transport" to "unicast;X-GS-ClientPort=${audioSocket!!.localPort}-${audioSocket!!.localPort + 1}"))
         sessionId = audio.headers["session"]?.substringBefore(';').orEmpty()
         check(sessionId.isNotBlank()) { "Sunshine did not return an RTSP session ID" }
         audioServerPort = serverPort(audio.headers["transport"]) ?: 48000
         pingPayload = audio.headers["x-ss-ping-payload"].orEmpty()
 
         val video = request("SETUP", target + "streamid=video/0/0",
-            mapOf("Session" to sessionId, "Transport" to "unicast;X-GS-ClientPort=${videoSocket!!.localPort}-${videoSocket!!.localPort}"))
+            mapOf("Session" to sessionId, "Transport" to "unicast;X-GS-ClientPort=${videoSocket!!.localPort}-${videoSocket!!.localPort + 1}"))
         videoServerPort = serverPort(video.headers["transport"]) ?: 47998
         if (pingPayload.isBlank()) pingPayload = video.headers["x-ss-ping-payload"].orEmpty()
 
         val control = request("SETUP", target + "streamid=control/13/0",
-            mapOf("Session" to sessionId, "Transport" to "unicast;X-GS-ClientPort=${controlSocket!!.localPort}-${controlSocket!!.localPort}"))
+            mapOf("Session" to sessionId, "Transport" to "unicast;X-GS-ClientPort=${controlSocket!!.localPort}-${controlSocket!!.localPort + 1}"))
         controlServerPort = serverPort(control.headers["transport"]) ?: 47999
         connectData = control.headers["x-ss-connect-data"]?.toLongOrNull()?.toInt()
             ?: throw IllegalStateException("Sunshine did not provide ENet session data")
