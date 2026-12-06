@@ -292,7 +292,7 @@ class NovaStreamPairing(private val context: Context) {
                 check(chain.any { MessageDigest.isEqual(it.encoded, server.encoded) }) { "Sunshine certificate changed after pairing" }
             }
         }
-        val tls = SSLContext.getInstance("TLS").apply { init(km.keyManagers, arrayOf<TrustManager>(trust), rng) }
+        val tls = SSLContext.getInstance("TLS").apply { init(arrayOf<KeyManager>(km), arrayOf<TrustManager>(trust), rng) }
         val requestParams = params + ("uuid" to java.util.UUID.randomUUID().toString().uppercase())
         val c = URL("https://${urlHost(host)}:$port$path?${query(requestParams)}").openConnection() as HttpsURLConnection
         c.sslSocketFactory = tls.socketFactory
