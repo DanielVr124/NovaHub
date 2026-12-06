@@ -357,9 +357,10 @@ class NovaStreamRtspClient(
             onStatus("Audio output unavailable; video will continue. ${e.message ?: e.javaClass.simpleName}")
             try { audioTrack?.release() } catch (_: Exception) {}
             audioTrack = null
-            try { audioDecoder?.release() } catch (_: Exception) {}
+            val failedCodec = audioDecoder ?: createdCodec
+            try { failedCodec?.stop() } catch (_: Exception) {}
+            try { failedCodec?.release() } catch (_: Exception) {}
             audioDecoder = null
-            try { createdCodec?.release() } catch (_: Exception) {}
         }
     }
 
