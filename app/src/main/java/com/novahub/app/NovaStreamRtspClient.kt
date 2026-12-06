@@ -346,6 +346,7 @@ class NovaStreamRtspClient(
                     lastStats = now
                 }
             } catch (e: Exception) {
+                if (e is IllegalStateException) throw e
                 if (running.get()) onStatus("Video receiver: ${e.message ?: "network error"}")
             }
         }
@@ -362,7 +363,7 @@ class NovaStreamRtspClient(
                 val pts = frameIndex.toLong() * 1_000_000L / fps.coerceAtLeast(1)
                 codec.queueInputBuffer(inputIndex, 0, bytes.size, pts, 0)
             } else {
-                codec.queueInputBuffer(inputIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                codec.queueInputBuffer(inputIndex, 0, 0, 0, 0)
             }
         }
         val info = MediaCodec.BufferInfo()
