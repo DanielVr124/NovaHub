@@ -159,7 +159,7 @@ class NovaStreamPairing(private val context: Context) {
         }
         val tls = SSLContext.getInstance("TLS").apply { init(km.keyManagers, arrayOf<TrustManager>(trust), rng) }
         val base = mapOf("uniqueid" to id.uniqueId) + params +
-            ("uuid" to java.util.UUID.randomUUID().toString())
+            ("uuid" to randomHex(16))
         val c = URL("https://${urlHost(host)}:$port$path?${query(base)}").openConnection() as HttpsURLConnection
         c.sslSocketFactory = tls.socketFactory
         c.connectTimeout = 6000; c.readTimeout = timeout; c.requestMethod = "GET"
@@ -201,10 +201,9 @@ class NovaStreamPairing(private val context: Context) {
             prefs.edit().putString("client_key", Base64.encodeToString(kp.private.encoded, Base64.NO_WRAP))
                 .putString("client_cert", Base64.encodeToString(cert.encoded, Base64.NO_WRAP)).apply()
         }
-        // GameStream clients use an 8-byte (16-hex-character) stable uniqueid
-        // and a canonical UUID string. Older NovaLink builds stored 16-byte hex
-        // values for both, so migrate those values before the first pairing attempt.
-        // Match Moonlight Android: stable shared 8-byte ID, fresh UUID per request.
+        // GameStream uses a stable 8-byte (16-hex-character) uniqueid for this
+        // client, plus a fresh 16-byte UUID encoded as 32 hex characters per request.
+        // Do not send java.util.UUID.toString(): its hyphens are not GameStream format.
         val savedUnique = prefs.getString("unique_id", null)
         val unique = if (savedUnique != null && !savedUnique.equals("0123456789ABCDEF", ignoreCase = true) && savedUnique.matches(Regex("[0-9a-fA-F]{16}"))) {
             savedUnique.uppercase()
@@ -218,13 +217,13 @@ class NovaStreamPairing(private val context: Context) {
             )) {
             storedUuid
         } else {
-            java.util.UUID.randomUUID().toString().also { prefs.edit().putString("uuid", it).apply() }
+            randomHex(16).also { prefs.edit().putString("uuid", it).apply() }
         }
         return Identity(kp, cert, pem(cert), unique, uuid)
     }
 
     private fun get(host: String, port: Int, path: String, params: Map<String, String>, timeout: Int = 8000): String {
-        val requestParams = params + ("uuid" to java.util.UUID.randomUUID().toString())
+        val requestParams = params + ("uuid" to randomHex(16))
         val url = URL("http://${urlHost(host)}:$port$path?${query(requestParams)}")
         val c = url.openConnection() as HttpURLConnection
         c.connectTimeout = 6000; c.readTimeout = timeout; c.requestMethod = "GET"
@@ -255,7 +254,7 @@ class NovaStreamPairing(private val context: Context) {
             }
         }
         val tls = SSLContext.getInstance("TLS").apply { init(km.keyManagers, arrayOf<TrustManager>(trust), rng) }
-        val requestParams = params + ("uuid" to java.util.UUID.randomUUID().toString())
+        val requestParams = params + ("uuid" to randomHex(16))
         val c = URL("https://${urlHost(host)}:$port$path?${query(requestParams)}").openConnection() as HttpsURLConnection
         c.sslSocketFactory = tls.socketFactory; c.connectTimeout = 6000; c.readTimeout = 8000
         c.requestMethod = "GET"; c.setRequestProperty("User-Agent", "NovaLink/$APP_VERSION")
