@@ -1,33 +1,48 @@
 package com.novahub.app
 
 import android.app.Activity
+import android.content.Context
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.view.ViewGroup
 import android.graphics.Color
+import org.json.JSONArray
+import org.json.JSONObject
 
 class MainActivity : Activity() {
     private lateinit var webView: WebView
+    private lateinit var nsdManager: NsdManager
+    private var discoveryListener: NsdManager.DiscoveryListener? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val discovered = linkedMapOf<String, JSONObject>()
 
     @Suppress("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = Color.rgb(8, 13, 28)
-        window.navigationBarColor = Color.rgb(8, 13, 28)
+        window.statusBarColor = Color.rgb(8, 11, 24)
+        window.navigationBarColor = Color.rgb(8, 11, 24)
+        nsdManager = getSystemService(Context.NSD_SERVICE) as NsdManager
 
         webView = WebView(this).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
-            setBackgroundColor(Color.rgb(8, 13, 28))
+            setBackgroundColor(Color.rgb(8, 11, 24))
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.loadWithOverviewMode = true
             settings.useWideViewPort = true
             settings.builtInZoomControls = false
+            settings.allowFileAccess = true
+            addJavascriptInterface(NovaLinkBridge(), "NovaLinkNative")
             webViewClient = WebViewClient()
             webChromeClient = WebChromeClient()
             loadUrl("file:///android_asset/index.html")
@@ -35,9 +50,89 @@ class MainActivity : Activity() {
         setContentView(webView)
     }
 
-    @Deprecated("Deprecated in Android API")
-    override fun onBackPressed() {
-        if (::webView.isInitialized && webView.canGoBack()) webView.goBack()
-        else super.onBackPressed()
+    private fun sendHosts() {
+        val payload = JSONArray(discovered.values).toString()
+        mainHandler.post {
+            if (::webView.isInitialized) {
+                webView.evaluateJavascript("window.novaLinkOnHosts && window.novaLinkOnHosts($payload)", null)
+            }
+        }
+    }
+
+    private fun stopDiscovery() {
+        discoveryListener?.let {
+            try { nsdManager.stopServiceDiscovery(it) } catch (_: Exception) { }
+        }
+        discoveryListener = null
+    }
+
+    private fun startDiscovery() {
+        stopDiscovery()
+        discovered.clear()
+        sendHosts()
+        val listener = object : NsdManager.DiscoveryListener {
+            override fun onDiscoveryStarted(serviceType: String) { }
+            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                stopDiscovery()
+                mainHandler.post { webView.evaluateJavascript("window.novaLinkDiscoveryState && window.novaLinkDiscoveryState('error')", null) }
+            }
+            override fun onDiscoveryStopped(serviceType: String) { }
+            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) { }
+            override fun onServiceLost(serviceInfo: NsdServiceInfo) {
+                val key = serviceInfo.serviceName
+                discovered.remove(key)
+                sendHosts()
+            }
+            override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                if (!serviceInfo.serviceType.contains("nvstream")) return
+                try {
+                    nsdManager.resolveService(serviceInfo, object : NsdManager.ResolveListener {
+                        override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) { }
+                        override fun onServiceResolved(info: NsdServiceInfo) {
+                            val host = info.host?.hostAddress ?: return
+                            val item = JSONObject()
+                                .put("id", info.serviceName)
+                                .put("name", info.serviceName.removeSuffix("._nvstream._tcp"))
+                                .put("host", host)
+                                .put("port", info.port)
+                                .put("source", "discovered")
+                            discovered[info.serviceName] = item
+                            sendHosts()
+                        }
+                    })
+                } catch (_: Exception) { }
+            }
+        }
+        discoveryListener = listener
+        try {
+            nsdManager.discoverServices("_nvstream._tcp.", NsdManager.PROTOCOL_DNS_SD, listener)
+            mainHandler.post { webView.evaluateJavascript("window.novaLinkDiscoveryState && window.novaLinkDiscoveryState('scanning')", null) }
+        } catch (_: Exception) {
+            discoveryListener = null
+            mainHandler.post { webView.evaluateJavascript("window.novaLinkDiscoveryState && window.novaLinkDiscoveryState('error')", null) }
+        }
+    }
+
+    inner class NovaLinkBridge {
+        @JavascriptInterface fun startDiscovery() = startDiscovery()
+        @JavascriptInterface fun stopDiscovery() = stopDiscovery()
+        @JavascriptInterface fun addManualHost(name: String, host: String, port: Int) {
+            val cleanHost = host.trim()
+            if (cleanHost.isBlank() || cleanHost.length > 253 || port !in 1..65535) return
+            val item = JSONObject()
+                .put("id", "manual:$cleanHost:$port")
+                .put("name", name.trim().ifBlank { cleanHost })
+                .put("host", cleanHost)
+                .put("port", port)
+                .put("source", "manual")
+            discovered[item.getString("id")] = item
+            sendHosts()
+        }
+    }
+
+    override fun onDestroy() {
+        stopDiscovery()
+        if (::webView.isInitialized) webView.destroy()
+        super.onDestroy()
     }
 }
