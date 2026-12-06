@@ -166,6 +166,27 @@ class MainActivity : Activity() {
             }
         }
 
+        @JavascriptInterface fun startDesktop(host: String, width: Int, height: Int, fps: Int, bitrate: Int) {
+            val cleanHost = host.trim()
+            if (cleanHost.isBlank() || cleanHost.length > 253) return
+            networkExecutor.execute {
+                val result = try {
+                    NovaStreamPairing(this@MainActivity).launchDesktop(
+                        cleanHost, 47984, width.coerceIn(640, 3840), height.coerceIn(360, 2160),
+                        fps.coerceIn(30, 120), bitrate.coerceIn(1, 200)
+                    )
+                } catch (e: Exception) {
+                    JSONObject().put("ok", false).put("host", cleanHost)
+                        .put("message", e.message ?: "Unable to launch the desktop session")
+                }
+                mainHandler.post {
+                    if (::webView.isInitialized) webView.evaluateJavascript(
+                        "window.novaLinkOnDesktopLaunched && window.novaLinkOnDesktopLaunched(" + result.toString() + ")", null
+                    )
+                }
+            }
+        }
+
         @JavascriptInterface fun checkSunshine(host: String, port: Int) {
             val cleanHost = host.trim()
             if (cleanHost.isBlank() || cleanHost.length > 253 || port !in 1..65535) return
