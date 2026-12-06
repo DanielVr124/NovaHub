@@ -147,8 +147,8 @@ class MainActivity : Activity() {
     }
 
     inner class NovaLinkBridge {
-        @JavascriptInterface fun startDiscovery() = startDiscovery()
-        @JavascriptInterface fun stopDiscovery() = stopDiscovery()
+        @JavascriptInterface fun startDiscovery() = this@MainActivity.startDiscovery()
+        @JavascriptInterface fun stopDiscovery() = this@MainActivity.stopDiscovery()
 
         @JavascriptInterface fun inspectStreamDevice() {
             networkExecutor.execute {
