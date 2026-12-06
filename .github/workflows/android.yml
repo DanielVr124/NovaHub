@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: novalink-apk-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     name: Android signed APK
