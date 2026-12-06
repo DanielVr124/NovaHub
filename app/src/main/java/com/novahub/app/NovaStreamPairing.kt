@@ -187,8 +187,8 @@ class NovaStreamPairing(private val context: Context) {
         }
         val tls = SSLContext.getInstance("TLS").apply { init(arrayOf<KeyManager>(km), arrayOf<TrustManager>(trust), rng) }
         val base = mapOf("uniqueid" to id.uniqueId) + params +
-            ("uuid" to java.util.UUID.randomUUID().toString().uppercase())
-        val c = URL("https://${urlHost(host)}:$port$path?${query(base)}").openConnection() as HttpsURLConnection
+            ("uuid" to java.util.UUID.randomUUID().toString().replace("-", "").uppercase())
+        val c = URL("https://${urlHost(host)}:$port$path?${query(base)}").openConnection(java.net.Proxy.NO_PROXY) as HttpsURLConnection
         c.sslSocketFactory = tls.socketFactory
         // Sunshine's self-signed GameStream certificate commonly has no SAN.
         // HostnameVerifier's default DNS/IP check therefore rejects it even
@@ -263,7 +263,7 @@ class NovaStreamPairing(private val context: Context) {
     private fun get(host: String, port: Int, path: String, params: Map<String, String>, timeout: Int = 8000): String {
         val requestParams = params + ("uuid" to java.util.UUID.randomUUID().toString().uppercase())
         val url = URL("http://${urlHost(host)}:$port$path?${query(requestParams)}")
-        val c = url.openConnection() as HttpURLConnection
+        val c = url.openConnection(java.net.Proxy.NO_PROXY) as HttpURLConnection
         c.connectTimeout = 6000; c.readTimeout = timeout; c.requestMethod = "GET"
         c.setRequestProperty("User-Agent", "NovaLink/$APP_VERSION")
         return try {
@@ -294,7 +294,7 @@ class NovaStreamPairing(private val context: Context) {
         }
         val tls = SSLContext.getInstance("TLS").apply { init(arrayOf<KeyManager>(km), arrayOf<TrustManager>(trust), rng) }
         val requestParams = params + ("uuid" to java.util.UUID.randomUUID().toString().uppercase())
-        val c = URL("https://${urlHost(host)}:$port$path?${query(requestParams)}").openConnection() as HttpsURLConnection
+        val c = URL("https://${urlHost(host)}:$port$path?${query(requestParams)}").openConnection(java.net.Proxy.NO_PROXY) as HttpsURLConnection
         c.sslSocketFactory = tls.socketFactory
         c.hostnameVerifier = javax.net.ssl.HostnameVerifier { _, session ->
             try {
