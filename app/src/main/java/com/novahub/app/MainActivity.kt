@@ -197,9 +197,11 @@ class MainActivity : Activity() {
             }
         }
 
-        @JavascriptInterface fun startStream(sessionUrl: String, width: Int, height: Int, fps: Int, bitrate: Int) {
+        @JavascriptInterface fun startStream(sessionUrl: String, riKeyHex: String, width: Int, height: Int, fps: Int, bitrate: Int) {
             val cleanUrl = sessionUrl.trim()
-            if (!cleanUrl.startsWith("rtsp://") && !cleanUrl.startsWith("rtspenc://")) return
+            if ((!cleanUrl.startsWith("rtsp://") && !cleanUrl.startsWith("rtspenc://")) ||
+                !riKeyHex.matches(Regex("[0-9a-fA-F]{32}"))) return
+            val riKey = ByteArray(16) { i -> riKeyHex.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
             runOnUiThread {
                 streamClient?.stop()
                 streamSurfaceView.visibility = android.view.View.VISIBLE
@@ -209,7 +211,7 @@ class MainActivity : Activity() {
                         val client = NovaStreamRtspClient(
                             cleanUrl, streamSurfaceView.holder.surface,
                             width.coerceIn(640, 3840), height.coerceIn(360, 2160),
-                            fps.coerceIn(30, 120), bitrate.coerceIn(1, 200),
+                            fps.coerceIn(30, 120), bitrate.coerceIn(1, 200), riKey,
                             onStatus = { status ->
                                 mainHandler.post {
                                     if (status.startsWith("Stream error:")) {
