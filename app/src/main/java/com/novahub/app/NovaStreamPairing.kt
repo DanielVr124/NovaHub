@@ -258,7 +258,7 @@ class NovaStreamPairing(private val context: Context) {
 
         val request = Request.Builder().url(urlBuilder.build()).get().build()
         val response: okhttp3.Response = requestClient.newCall(request).execute()
-        try {
+        return try {
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 throw IllegalStateException("Sunshine HTTPS ${response.code}: ${response.message}")
