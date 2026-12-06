@@ -2,8 +2,11 @@ package com.novahub.app
 
 import android.app.Activity
 import android.content.Context
-import android.net.nsd.NsdManager
-import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.net.URI
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -26,8 +29,11 @@ class MainActivity : Activity() {
     private lateinit var streamSurfaceView: SurfaceView
     private var streamClient: NovaStreamRtspClient? = null
     private var pendingStreamStart: (() -> Unit)? = null
-    private lateinit var nsdManager: NsdManager
-    private var discoveryListener: NsdManager.DiscoveryListener? = null
+    private lateinit var wifiManager: WifiManager
+    private var multicastLock: WifiManager.MulticastLock? = null
+    @Volatile private var discoveryRunning = false
+    @Volatile private var discoverySocket: DatagramSocket? = null
+    private val discoveryExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val discovered = linkedMapOf<String, JSONObject>()
     private val networkExecutor = Executors.newSingleThreadExecutor()
@@ -37,7 +43,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.statusBarColor = Color.rgb(8, 11, 24)
         window.navigationBarColor = Color.rgb(8, 11, 24)
-        nsdManager = getSystemService(Context.NSD_SERVICE) as NsdManager
+        wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
 
         rootLayout = FrameLayout(this)
         streamSurfaceView = SurfaceView(this).apply {
@@ -93,56 +99,95 @@ class MainActivity : Activity() {
     }
 
     private fun stopDiscovery() {
-        discoveryListener?.let {
-            try { nsdManager.stopServiceDiscovery(it) } catch (_: Exception) { }
-        }
-        discoveryListener = null
+        discoveryRunning = false
+        try { discoverySocket?.close() } catch (_: Exception) { }
+        discoverySocket = null
+        try { multicastLock?.let { if (it.isHeld) it.release() } } catch (_: Exception) { }
+        multicastLock = null
     }
 
+    /**
+     * Sunshine speaks GameStream's SSDP/UPnP discovery protocol. It does not
+     * advertise NovaLink's private mDNS service, so search the LAN for the
+     * MediaServer device and then verify each result against /serverinfo.
+     */
     private fun startDiscovery() {
         stopDiscovery()
         discovered.clear()
         sendHosts()
-        val listener = object : NsdManager.DiscoveryListener {
-            override fun onDiscoveryStarted(serviceType: String) { }
-            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-                stopDiscovery()
-                mainHandler.post { webView.evaluateJavascript("window.novaLinkDiscoveryState && window.novaLinkDiscoveryState('error')", null) }
+        discoveryRunning = true
+        try {
+            multicastLock = wifiManager.createMulticastLock("NovaLink-Sunshine-Discovery").apply {
+                setReferenceCounted(false)
+                acquire()
             }
-            override fun onDiscoveryStopped(serviceType: String) { }
-            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) { }
-            override fun onServiceLost(serviceInfo: NsdServiceInfo) {
-                val key = serviceInfo.serviceName
-                discovered.remove(key)
-                sendHosts()
-            }
-            override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-                if (!serviceInfo.serviceType.contains("nvstream")) return
-                try {
-                    nsdManager.resolveService(serviceInfo, object : NsdManager.ResolveListener {
-                        override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) { }
-                        override fun onServiceResolved(info: NsdServiceInfo) {
-                            val host = info.host?.hostAddress ?: return
-                            val item = JSONObject()
-                                .put("id", info.serviceName)
-                                .put("name", info.serviceName.removeSuffix("._nvstream._tcp"))
-                                .put("host", host)
-                                .put("port", info.port)
-                                .put("source", "discovered")
-                            discovered[info.serviceName] = item
-                            sendHosts()
+        } catch (_: Exception) { }
+
+        discoveryExecutor.execute {
+            val target = InetAddress.getByName("239.255.255.250")
+            val query = (
+                "M-SEARCH * HTTP/1.1\\r\\n" +
+                "HOST: 239.255.255.250:1900\\r\\n" +
+                "MAN: \"ssdp:discover\"\\r\\n" +
+                "MX: 2\\r\\n" +
+                "ST: urn:schemas-upnp-org:device:MediaServer:1\\r\\n\\r\\n"
+            ).toByteArray(Charsets.US_ASCII)
+            var socket: DatagramSocket? = null
+            try {
+                socket = DatagramSocket().apply { soTimeout = 1200; broadcast = true }
+                discoverySocket = socket
+                val packet = DatagramPacket(query, query.size, target, 1900)
+                repeat(3) {
+                    if (!discoveryRunning) return@repeat
+                    socket.send(packet)
+                    val until = System.currentTimeMillis() + 2600
+                    while (discoveryRunning && System.currentTimeMillis() < until) {
+                        try {
+                            val buffer = ByteArray(8192)
+                            val response = DatagramPacket(buffer, buffer.size)
+                            socket.receive(response)
+                            val headers = String(response.data, 0, response.length, Charsets.ISO_8859_1)
+                            val location = Regex("(?im)^LOCATION\\s*:\\s*(https?://[^\\r\\n]+)")
+                                .find(headers)?.groupValues?.getOrNull(1)?.trim() ?: continue
+                            val uri = try { URI(location) } catch (_: Exception) { continue }
+                            val host = uri.host ?: response.address.hostAddress ?: continue
+                            if (host.isBlank()) continue
+                            val probe = SunshineHostClient.probe(host, 47989)
+                            if (probe.optBoolean("ok")) {
+                                val item = JSONObject()
+                                    .put("id", "sunshine:$host")
+                                    .put("name", probe.optString("hostname").ifBlank { host })
+                                    .put("host", host)
+                                    .put("port", 47989)
+                                    .put("source", "discovered")
+                                discovered[item.getString("id")] = item
+                                sendHosts()
+                            }
+                        } catch (_: java.net.SocketTimeoutException) {
+                            break
                         }
-                    })
-                } catch (_: Exception) { }
+                    }
+                }
+            } catch (_: Exception) {
+                mainHandler.post {
+                    if (::webView.isInitialized) webView.evaluateJavascript(
+                        "window.novaLinkDiscoveryState && window.novaLinkDiscoveryState('error')", null
+                    )
+                }
+            } finally {
+                try { socket?.close() } catch (_: Exception) { }
+                if (discoverySocket === socket) discoverySocket = null
+                mainHandler.post {
+                    if (::webView.isInitialized && discoveryRunning) webView.evaluateJavascript(
+                        "window.novaLinkDiscoveryState && window.novaLinkDiscoveryState('ready')", null
+                    )
+                }
             }
         }
-        discoveryListener = listener
-        try {
-            nsdManager.discoverServices("_nvstream._tcp.", NsdManager.PROTOCOL_DNS_SD, listener)
-            mainHandler.post { webView.evaluateJavascript("window.novaLinkDiscoveryState && window.novaLinkDiscoveryState('scanning')", null) }
-        } catch (_: Exception) {
-            discoveryListener = null
-            mainHandler.post { webView.evaluateJavascript("window.novaLinkDiscoveryState && window.novaLinkDiscoveryState('error')", null) }
+        mainHandler.post {
+            if (::webView.isInitialized) webView.evaluateJavascript(
+                "window.novaLinkDiscoveryState && window.novaLinkDiscoveryState('scanning')", null
+            )
         }
     }
 
