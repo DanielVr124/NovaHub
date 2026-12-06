@@ -172,6 +172,16 @@ class NovaStreamPairing(private val context: Context) {
             ("uuid" to randomHex(16))
         val c = URL("https://${urlHost(host)}:$port$path?${query(base)}").openConnection() as HttpsURLConnection
         c.sslSocketFactory = tls.socketFactory
+        // Sunshine's self-signed GameStream certificate commonly has no SAN.
+        // HostnameVerifier's default DNS/IP check therefore rejects it even
+        // though the custom trust manager has pinned the exact pairing certificate.
+        c.hostnameVerifier = javax.net.ssl.HostnameVerifier { _, session ->
+            try {
+                session.peerCertificates.firstOrNull()?.let { peer ->
+                    peer is X509Certificate && MessageDigest.isEqual(peer.encoded, server.encoded)
+                } == true
+            } catch (_: Exception) { false }
+        }
         c.connectTimeout = 6000; c.readTimeout = timeout; c.requestMethod = "GET"
         c.setRequestProperty("User-Agent", "NovaLink/$APP_VERSION")
         return try {
@@ -266,7 +276,15 @@ class NovaStreamPairing(private val context: Context) {
         val tls = SSLContext.getInstance("TLS").apply { init(km.keyManagers, arrayOf<TrustManager>(trust), rng) }
         val requestParams = params + ("uuid" to randomHex(16))
         val c = URL("https://${urlHost(host)}:$port$path?${query(requestParams)}").openConnection() as HttpsURLConnection
-        c.sslSocketFactory = tls.socketFactory; c.connectTimeout = 6000; c.readTimeout = 8000
+        c.sslSocketFactory = tls.socketFactory
+        c.hostnameVerifier = javax.net.ssl.HostnameVerifier { _, session ->
+            try {
+                session.peerCertificates.firstOrNull()?.let { peer ->
+                    peer is X509Certificate && MessageDigest.isEqual(peer.encoded, server.encoded)
+                } == true
+            } catch (_: Exception) { false }
+        }
+        c.connectTimeout = 6000; c.readTimeout = 8000
         c.requestMethod = "GET"; c.setRequestProperty("User-Agent", "NovaLink/$APP_VERSION")
         return try {
             val status = c.responseCode
