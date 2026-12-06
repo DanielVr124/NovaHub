@@ -54,4 +54,12 @@ android {
     kotlinOptions {
         jvmTarget = '17'
     }
+
+    // BouncyCastle ships the same multi-release OSGi manifest in several artifacts.
+    // Keep one copy so Android's release resource merger can package the APK.
+    packaging {
+        resources {
+            pickFirsts += ['META-INF/versions/9/OSGI-INF/MANIFEST.MF']
+        }
+    }
 }
