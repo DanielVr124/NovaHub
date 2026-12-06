@@ -30,6 +30,7 @@ class NovaStreamRtspClient(
     private val onStatus: (String) -> Unit,
     private val onStats: (Long, Long) -> Unit
 ) {
+    companion object { private const val APP_VERSION = "7.1.431.-1" }
     private val running = AtomicBoolean(false)
     private var videoSocket: DatagramSocket? = null
     private var audioSocket: DatagramSocket? = null
