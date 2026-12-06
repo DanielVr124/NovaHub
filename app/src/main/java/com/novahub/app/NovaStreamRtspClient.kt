@@ -50,6 +50,7 @@ class NovaStreamRtspClient(
     private val host: String
     private val port: Int
     private val target: String
+    @Volatile private var activeRtspSocket: Socket? = null
     private var sessionId = ""
     private var videoServerPort = 47998
     private var audioServerPort = 48000
@@ -75,21 +76,29 @@ class NovaStreamRtspClient(
         check(running.compareAndSet(false, true)) { "Stream is already running" }
         worker = thread(name = "NovaStream-RTSP", isDaemon = true) {
             try {
+                if (!running.get()) return@thread
                 negotiate()
+                if (!running.get()) return@thread
                 startDecoder()
+                if (!running.get()) return@thread
                 startAudioPlayback()
+                if (!running.get()) return@thread
                 startPings()
                 onStatus("RTSP connected — waiting for desktop video ($audioStatus)")
                 receiveVideo()
             } catch (e: Exception) {
-                onStatus("Stream error: ${e.message ?: e.javaClass.simpleName}")
-                stop()
+                if (running.get()) {
+                    onStatus("Stream error: ${e.message ?: e.javaClass.simpleName}")
+                    stop()
+                }
             }
         }
     }
 
     fun stop() {
         if (!running.getAndSet(false)) return
+        val teardownSession = sessionId
+        try { activeRtspSocket?.close() } catch (_: Exception) {}
         try { videoSocket?.close() } catch (_: Exception) {}
         try { audioSocket?.close() } catch (_: Exception) {}
         try { controlSocket?.close() } catch (_: Exception) {}
@@ -101,7 +110,16 @@ class NovaStreamRtspClient(
         try { enetServiceWorker?.interrupt() } catch (_: Exception) {}
         try { if (enetServiceWorker !== Thread.currentThread()) enetServiceWorker?.join(300) } catch (_: Exception) {}
         enetServiceWorker = null
+        try { if (worker !== Thread.currentThread()) worker?.join(400) } catch (_: Exception) {}
         synchronized(controlSendLock) { if(enetHandle!=0L){try{NovaStreamEnet.nativeClose(enetHandle)}catch(_:Exception){};enetHandle=0L} }
+        if (teardownSession.isNotBlank()) {
+            thread(name = "NovaStream-RTSP-Teardown", isDaemon = true) {
+                try {
+                    request("TEARDOWN", target, mapOf("Session" to teardownSession),
+                        connectTimeoutMs = 500, readTimeoutMs = 500)
+                } catch (_: Exception) { }
+            }
+        }
         try { audioTrack?.pause() } catch (_: Exception) {}
         try { audioTrack?.flush() } catch (_: Exception) {}
         try { audioTrack?.stop() } catch (_: Exception) {}
@@ -117,18 +135,81 @@ class NovaStreamRtspClient(
 
     private data class RtspResponse(val status: Int, val headers: Map<String, String>, val body: String)
 
-    private fun request(method: String, path: String, headers: Map<String, String> = emptyMap(), body: String = ""): RtspResponse {
-        val socket=Socket();socket.tcpNoDelay=true;socket.connect(InetSocketAddress(host,port),5000);socket.soTimeout=8000
-        val seq=cseq++
-        val out=buildString { append("$method $path RTSP/1.0\r\n");append("CSeq: $seq\r\n");append("X-GS-ClientVersion: 14\r\n");append("Host: $host:$port\r\n");append("User-Agent: NovaLink/$APP_VERSION\r\n");append("Connection: close\r\n");headers.forEach{(k,v)->append("$k: $v\r\n")};if(body.isNotEmpty()){append("Content-Type: application/sdp\r\n");append("Content-Length: ${body.toByteArray(Charsets.UTF_8).size}\r\n")};append("\r\n");append(body) }
+    private fun request(
+        method: String,
+        path: String,
+        headers: Map<String, String> = emptyMap(),
+        body: String = "",
+        connectTimeoutMs: Int = 5000,
+        readTimeoutMs: Int = 8000
+    ): RtspResponse {
+        val socket = Socket()
+        activeRtspSocket = socket
         try {
-            socket.getOutputStream().write(out.toByteArray(Charsets.UTF_8));socket.getOutputStream().flush();val input=socket.getInputStream();val hb=ByteArrayOutputStream();var state=0
-            while(hb.size()<65536&&state<4){val v=input.read();check(v>=0){"Sunshine closed the RTSP connection before responding to $method"};hb.write(v);state=when{state==0&&v==13->1;state==1&&v==10->2;state==2&&v==13->3;state==3&&v==10->4;v==13->1;else->0}}
-            check(state==4){"Malformed RTSP headers for $method"};val lines=hb.toString("UTF-8").dropLast(4).split("\r\n");val status=Regex("RTSP/1\\.0\\s+(\\d+)").find(lines.first())?.groupValues?.get(1)?.toIntOrNull()?:0
-            val map=linkedMapOf<String,String>();lines.drop(1).forEach{line->val at=line.indexOf(':');if(at>0)map[line.substring(0,at).trim().lowercase()]=line.substring(at+1).trim()}
-            val length=map["content-length"]?.toIntOrNull()?.coerceIn(0,1024*1024)?:0;val bytes=ByteArray(length);var offset=0;while(offset<length){val count=input.read(bytes,offset,length-offset);check(count>0){"Incomplete RTSP body for $method"};offset+=count}
-            check(status in 200..299){"$method failed: RTSP $status"};return RtspResponse(status,map,bytes.toString(Charsets.UTF_8))
-        } finally { try{socket.close()}catch(_:Exception){} }
+            socket.tcpNoDelay = true
+            socket.connect(InetSocketAddress(host, port), connectTimeoutMs)
+            socket.soTimeout = readTimeoutMs
+            val seq = cseq++
+            val out = buildString {
+                append("$method $path RTSP/1.0\r\n")
+                append("CSeq: $seq\r\n")
+                append("X-GS-ClientVersion: 14\r\n")
+                append("Host: $host:$port\r\n")
+                append("User-Agent: NovaLink/$APP_VERSION\r\n")
+                append("Connection: close\r\n")
+                headers.forEach { (key, value) -> append("$key: $value\r\n") }
+                if (body.isNotEmpty()) {
+                    append("Content-Type: application/sdp\r\n")
+                    append("Content-Length: ${body.toByteArray(Charsets.UTF_8).size}\r\n")
+                }
+                append("\r\n")
+                append(body)
+            }
+            socket.getOutputStream().write(out.toByteArray(Charsets.UTF_8))
+            socket.getOutputStream().flush()
+            val input = socket.getInputStream()
+            val headerBytes = ByteArrayOutputStream()
+            var delimiterState = 0
+            while (headerBytes.size() < 65536 && delimiterState < 4) {
+                val value = input.read()
+                check(value >= 0) { "Sunshine closed the RTSP connection before responding to $method" }
+                headerBytes.write(value)
+                delimiterState = when {
+                    delimiterState == 0 && value == 13 -> 1
+                    delimiterState == 1 && value == 10 -> 2
+                    delimiterState == 2 && value == 13 -> 3
+                    delimiterState == 3 && value == 10 -> 4
+                    value == 13 -> 1
+                    else -> 0
+                }
+            }
+            check(delimiterState == 4) { "Malformed RTSP headers for $method" }
+            val lines = headerBytes.toString("UTF-8").dropLast(4).split("\r\n")
+            val status = Regex("RTSP/1\\.0\\s+(\\d+)").find(lines.first())
+                ?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            val responseHeaders = linkedMapOf<String, String>()
+            lines.drop(1).forEach { line ->
+                val separator = line.indexOf(':')
+                if (separator > 0) {
+                    responseHeaders[line.substring(0, separator).trim().lowercase()] =
+                        line.substring(separator + 1).trim()
+                }
+            }
+            val contentLength = responseHeaders["content-length"]?.toIntOrNull()
+                ?.coerceIn(0, 1024 * 1024) ?: 0
+            val responseBody = ByteArray(contentLength)
+            var offset = 0
+            while (offset < contentLength) {
+                val count = input.read(responseBody, offset, contentLength - offset)
+                check(count > 0) { "Incomplete RTSP body for $method" }
+                offset += count
+            }
+            check(status in 200..299) { "$method failed: RTSP $status" }
+            return RtspResponse(status, responseHeaders, responseBody.toString(Charsets.UTF_8))
+        } finally {
+            if (activeRtspSocket === socket) activeRtspSocket = null
+            try { socket.close() } catch (_: Exception) { }
+        }
     }
 
     private fun negotiate() {
@@ -230,6 +311,7 @@ class NovaStreamRtspClient(
      * platform Opus decoder keeps this path hardware/platform-native.
      */
     private fun startAudioPlayback() {
+        var createdCodec: MediaCodec? = null
         try {
             val format = MediaFormat.createAudioFormat("audio/opus", 48000, 2).apply {
                 setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 8192)
@@ -244,6 +326,7 @@ class NovaStreamRtspClient(
                     .putLong(80_000_000L).apply { rewind() })
             }
             val codec = MediaCodec.createDecoderByType("audio/opus")
+            createdCodec = codec
             codec.configure(format, null, null, 0)
             codec.start()
             audioDecoder = codec
@@ -261,7 +344,8 @@ class NovaStreamRtspClient(
                     .setSampleRate(48000)
                     .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
                     .build())
-                .setBufferSizeInBytes(maxOf(minBuffer * 2, 19200))
+                .setBufferSizeInBytes(maxOf(minBuffer, 9600))
+                .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
             audioTrack = track
@@ -275,6 +359,7 @@ class NovaStreamRtspClient(
             audioTrack = null
             try { audioDecoder?.release() } catch (_: Exception) {}
             audioDecoder = null
+            try { createdCodec?.release() } catch (_: Exception) {}
         }
     }
 
