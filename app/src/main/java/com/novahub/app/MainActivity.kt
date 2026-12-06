@@ -13,6 +13,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.view.ViewGroup
 import android.graphics.Color
+import java.util.concurrent.Executors
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -22,6 +23,7 @@ class MainActivity : Activity() {
     private var discoveryListener: NsdManager.DiscoveryListener? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val discovered = linkedMapOf<String, JSONObject>()
+    private val networkExecutor = Executors.newSingleThreadExecutor()
 
     @Suppress("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -128,10 +130,25 @@ class MainActivity : Activity() {
             discovered[item.getString("id")] = item
             sendHosts()
         }
+
+        @JavascriptInterface fun checkSunshine(host: String, port: Int) {
+            val cleanHost = host.trim()
+            if (cleanHost.isBlank() || cleanHost.length > 253 || port !in 1..65535) return
+            networkExecutor.execute {
+                val result = try { SunshineHostClient.probe(cleanHost, port) }
+                catch (e: Exception) { JSONObject().put("ok", false).put("host", cleanHost).put("message", e.message ?: "Invalid host") }
+                mainHandler.post {
+                    if (::webView.isInitialized) webView.evaluateJavascript(
+                        "window.novaLinkOnHostCheck && window.novaLinkOnHostCheck(" + result.toString() + ")", null
+                    )
+                }
+            }
+        }
     }
 
     override fun onDestroy() {
         stopDiscovery()
+        networkExecutor.shutdownNow()
         if (::webView.isInitialized) webView.destroy()
         super.onDestroy()
     }
