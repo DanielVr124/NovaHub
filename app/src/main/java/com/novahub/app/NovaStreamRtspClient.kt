@@ -2,6 +2,9 @@ package com.novahub.app
 
 import android.media.MediaCodec
 import android.media.MediaFormat
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.view.Surface
 import java.io.ByteArrayOutputStream
 import java.net.DatagramPacket
@@ -37,6 +40,10 @@ class NovaStreamRtspClient(
     private var audioSocket: DatagramSocket? = null
     private var controlSocket: DatagramSocket? = null
     private var decoder: MediaCodec? = null
+    private var audioDecoder: MediaCodec? = null
+    private var audioTrack: AudioTrack? = null
+    private var audioWorker: Thread? = null
+    private var audioStatus = "Audio enabled"
     private var worker: Thread? = null
     private var pingWorker: Thread? = null
     private var enetServiceWorker: Thread? = null
@@ -70,8 +77,9 @@ class NovaStreamRtspClient(
             try {
                 negotiate()
                 startDecoder()
+                startAudioPlayback()
                 startPings()
-                onStatus("RTSP connected — waiting for desktop video")
+                onStatus("RTSP connected — waiting for desktop video ($audioStatus)")
                 receiveVideo()
             } catch (e: Exception) {
                 onStatus("Stream error: ${e.message ?: e.javaClass.simpleName}")
@@ -85,12 +93,23 @@ class NovaStreamRtspClient(
         try { videoSocket?.close() } catch (_: Exception) {}
         try { audioSocket?.close() } catch (_: Exception) {}
         try { controlSocket?.close() } catch (_: Exception) {}
+        try { audioWorker?.interrupt() } catch (_: Exception) {}
+        try { if (audioWorker !== Thread.currentThread()) audioWorker?.join(750) } catch (_: Exception) {}
+        audioWorker = null
         try { pingWorker?.interrupt() } catch (_: Exception) {}
         try { if (pingWorker !== Thread.currentThread()) pingWorker?.join(500) } catch (_: Exception) {}
         try { enetServiceWorker?.interrupt() } catch (_: Exception) {}
         try { if (enetServiceWorker !== Thread.currentThread()) enetServiceWorker?.join(300) } catch (_: Exception) {}
         enetServiceWorker = null
         synchronized(controlSendLock) { if(enetHandle!=0L){try{NovaStreamEnet.nativeClose(enetHandle)}catch(_:Exception){};enetHandle=0L} }
+        try { audioTrack?.pause() } catch (_: Exception) {}
+        try { audioTrack?.flush() } catch (_: Exception) {}
+        try { audioTrack?.stop() } catch (_: Exception) {}
+        try { audioTrack?.release() } catch (_: Exception) {}
+        audioTrack = null
+        try { audioDecoder?.stop() } catch (_: Exception) {}
+        try { audioDecoder?.release() } catch (_: Exception) {}
+        audioDecoder = null
         try { decoder?.stop() } catch (_: Exception) {}
         try { decoder?.release() } catch (_: Exception) {}
         decoder = null
@@ -204,6 +223,138 @@ class NovaStreamRtspClient(
 
     private fun serverPort(transport: String?): Int? =
         transport?.let { Regex("server_port=(\\d+)").find(it)?.groupValues?.get(1)?.toIntOrNull() }
+
+    /**
+     * Sunshine sends stereo Opus in RTP payload type 97. Audio encryption is
+     * explicitly disabled in the ANNOUNCE SDP for this client. MediaCodec's
+     * platform Opus decoder keeps this path hardware/platform-native.
+     */
+    private fun startAudioPlayback() {
+        try {
+            val format = MediaFormat.createAudioFormat("audio/opus", 48000, 2).apply {
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 8192)
+                setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+                val opusHead = ByteBuffer.allocate(19).order(ByteOrder.LITTLE_ENDIAN)
+                    .put("OpusHead".toByteArray(Charsets.US_ASCII))
+                    .put(1).put(2).putShort(312).putInt(48000).putShort(0).put(0).array()
+                setByteBuffer("csd-0", ByteBuffer.wrap(opusHead))
+                setByteBuffer("csd-1", ByteBuffer.allocate(8).order(ByteOrder.nativeOrder())
+                    .putLong(6_500_000L).apply { rewind() })
+                setByteBuffer("csd-2", ByteBuffer.allocate(8).order(ByteOrder.nativeOrder())
+                    .putLong(80_000_000L).apply { rewind() })
+            }
+            val codec = MediaCodec.createDecoderByType("audio/opus")
+            codec.configure(format, null, null, 0)
+            codec.start()
+            audioDecoder = codec
+
+            val minBuffer = AudioTrack.getMinBufferSize(
+                48000, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT
+            ).coerceAtLeast(8192)
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_GAME)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build())
+                .setAudioFormat(AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(48000)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                    .build())
+                .setBufferSizeInBytes(maxOf(minBuffer * 2, 19200))
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+            audioTrack = track
+            track.play()
+            audioStatus = "Opus audio active"
+            audioWorker = thread(name = "NovaStream-Audio", isDaemon = true) { receiveAudio() }
+        } catch (e: Exception) {
+            audioStatus = "audio unavailable: ${e.message ?: e.javaClass.simpleName}"
+            onStatus("Audio output unavailable; video will continue. ${e.message ?: e.javaClass.simpleName}")
+            try { audioTrack?.release() } catch (_: Exception) {}
+            audioTrack = null
+            try { audioDecoder?.release() } catch (_: Exception) {}
+            audioDecoder = null
+        }
+    }
+
+    private fun receiveAudio() {
+        val socket = audioSocket ?: return
+        var lastSequence = -1
+        var baseTimestamp = -1L
+        val info = MediaCodec.BufferInfo()
+        while (running.get()) {
+            try {
+                val packetBuffer = ByteArray(2048)
+                val packet = DatagramPacket(packetBuffer, packetBuffer.size)
+                socket.receive(packet)
+                val data = packet.data.copyOf(packet.length)
+                if (data.size < 13 || (data[0].toInt() and 0xC0) != 0x80) continue
+                val payloadType = data[1].toInt() and 0x7F
+                if (payloadType != 97) continue // 127 is an Opus FEC parity packet
+                var offset = 12 + ((data[0].toInt() and 0x0F) * 4)
+                if ((data[0].toInt() and 0x10) != 0) {
+                    if (data.size < offset + 4) continue
+                    val extensionWords = ((data[offset + 2].toInt() and 0xFF) shl 8) or
+                        (data[offset + 3].toInt() and 0xFF)
+                    offset += 4 + extensionWords * 4
+                }
+                var end = data.size
+                if ((data[0].toInt() and 0x20) != 0) {
+                    val padding = data.last().toInt() and 0xFF
+                    end -= padding
+                }
+                if (offset >= end) continue
+
+                val sequence = ((data[2].toInt() and 0xFF) shl 8) or (data[3].toInt() and 0xFF)
+                if (lastSequence >= 0) {
+                    val delta = (sequence - lastSequence) and 0xFFFF
+                    if (delta == 0 || delta > 0x8000) continue
+                }
+                lastSequence = sequence
+                val timestamp = ((data[4].toLong() and 0xFF) shl 24) or
+                    ((data[5].toLong() and 0xFF) shl 16) or
+                    ((data[6].toLong() and 0xFF) shl 8) or
+                    (data[7].toLong() and 0xFF)
+                if (baseTimestamp < 0) baseTimestamp = timestamp
+                val ptsUs = (((timestamp - baseTimestamp) and 0xFFFFFFFFL) * 1_000_000L) / 48000L
+
+                val codec = audioDecoder ?: break
+                val inputIndex = codec.dequeueInputBuffer(1000)
+                if (inputIndex >= 0) {
+                    val input = codec.getInputBuffer(inputIndex)
+                    if (input != null) {
+                        input.clear()
+                        val length = end - offset
+                        if (length <= input.remaining()) {
+                            input.put(data, offset, length)
+                            codec.queueInputBuffer(inputIndex, 0, length, ptsUs, 0)
+                        } else {
+                            codec.queueInputBuffer(inputIndex, 0, 0, ptsUs, 0)
+                        }
+                    } else {
+                        codec.queueInputBuffer(inputIndex, 0, 0, ptsUs, 0)
+                    }
+                }
+                var outputIndex = codec.dequeueOutputBuffer(info, 0)
+                while (outputIndex >= 0) {
+                    val output = codec.getOutputBuffer(outputIndex)
+                    if (output != null && info.size > 0) {
+                        output.position(info.offset)
+                        output.limit(info.offset + info.size)
+                        audioTrack?.write(output, info.size, AudioTrack.WRITE_BLOCKING)
+                    }
+                    codec.releaseOutputBuffer(outputIndex, false)
+                    outputIndex = codec.dequeueOutputBuffer(info, 0)
+                }
+            } catch (_: java.net.SocketTimeoutException) {
+                // The video path remains independent if audio packets pause.
+            } catch (e: Exception) {
+                if (running.get()) onStatus("Audio receiver: ${e.message ?: "audio decode error"}")
+                break
+            }
+        }
+    }
 
     private fun startDecoder() {
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
