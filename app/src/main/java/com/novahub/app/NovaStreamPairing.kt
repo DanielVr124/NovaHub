@@ -234,9 +234,9 @@ class NovaStreamPairing(private val context: Context) {
         Base64.encodeToString(cert.encoded, Base64.NO_WRAP).chunked(64).joinToString("\n") +
         "\n-----END CERTIFICATE-----\n"
     private fun statusMessage(body: String): String =
-        Regex("""status_message="([^"]*)"""", RegexOption.IGNORE_CASE)
+        Regex("status_message=\\\"([^\\\"]*)\\\"", RegexOption.IGNORE_CASE)
             .find(body)?.groupValues?.getOrNull(1)?.replace("&amp;", "&")
-            ?.replace("&quot;", "\\"")?.replace("&lt;", "<")?.replace("&gt;", ">")
+            ?.replace("&quot;", "\\\"")?.replace("&lt;", "<")?.replace("&gt;", ">")
             .orEmpty().ifBlank { xml(body, "status_message") }
 
     private fun xml(body: String, tag: String) = Regex("<$tag(?:\\s[^>]*)?>(.*?)</$tag>",
