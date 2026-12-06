@@ -178,64 +178,90 @@ class NovaStreamPairing(private val context: Context) {
     }
 
     private fun authenticatedGet(host: String, port: Int, path: String, params: Map<String, String>,
-                                 server: X509Certificate, id: Identity, timeout: Int = 10000): String {
-        // Use the same OkHttp request stack as Moonlight Android's NvHTTP.
-        // Sunshine's self-signed host certificate is trusted only when it exactly
-        // matches the certificate saved during pairing, and the paired client
-        // certificate is always presented during mutual TLS.
+                                 server: X509Certificate, id: Identity, timeout: Int = 7000): String {
+        // Port of Moonlight Android NvHTTP's authenticated request path.
+        // Moonlight creates its OkHttp clients without a socket factory, then
+        // applies performAndroidTlsHack() for every request. That per-request
+        // TLS initialization is important on Android to avoid SSLv3 fallback.
         val keyManager = clientKeyManager(id)
+
+        val defaultTrustManager = run {
+            val factory = javax.net.ssl.TrustManagerFactory.getInstance(
+                javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm()
+            )
+            factory.init(null as java.security.KeyStore?)
+            factory.trustManagers.filterIsInstance<X509TrustManager>().firstOrNull()
+                ?: throw IllegalStateException("No X509 trust manager found")
+        }
+
         val trustManager = object : X509TrustManager {
             override fun getAcceptedIssuers() = emptyArray<X509Certificate>()
             override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
-                throw IllegalStateException("Unexpected client-trust validation")
+                throw IllegalStateException("Should never be called")
             }
             override fun checkServerTrusted(chain: Array<out X509Certificate>, authType: String?) {
-                if (chain.size != 1 || !MessageDigest.isEqual(chain[0].encoded, server.encoded)) {
-                    throw java.security.cert.CertificateException("Sunshine certificate changed after pairing")
+                try {
+                    // Match Moonlight: accept normal CA trust first.
+                    defaultTrustManager.checkServerTrusted(chain, authType)
+                } catch (e: java.security.cert.CertificateException) {
+                    // For self-signed GameStream/Sunshine hosts, accept only the
+                    // exact single certificate recorded during successful pairing.
+                    if (chain.size == 1 && MessageDigest.isEqual(chain[0].encoded, server.encoded)) {
+                        return
+                    }
+                    throw e
                 }
             }
         }
+
+        val hostnameVerifier = HostnameVerifier { hostname, session ->
+            try {
+                val peer = session.peerCertificates
+                if (peer.size == 1 && peer[0] is X509Certificate &&
+                    MessageDigest.isEqual((peer[0] as X509Certificate).encoded, server.encoded)) {
+                    true
+                } else {
+                    HttpsURLConnection.getDefaultHostnameVerifier().verify(hostname, session)
+                }
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        val client = OkHttpClient.Builder()
+            .connectionPool(okhttp3.ConnectionPool(0, 1, TimeUnit.MILLISECONDS))
+            .hostnameVerifier(hostnameVerifier)
+            .readTimeout(timeout.toLong(), TimeUnit.MILLISECONDS)
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .proxy(Proxy.NO_PROXY)
+            .fastFallback(false)
+            .build()
+
+        // This mirrors NvHTTP.performAndroidTlsHack(): initialize a fresh TLS
+        // context with the paired client key and pinned-server trust manager for
+        // this request, rather than reusing a socket factory built earlier.
         val tls = SSLContext.getInstance("TLS").apply {
             init(arrayOf<KeyManager>(keyManager), arrayOf<TrustManager>(trustManager), SecureRandom())
         }
-        val hostnameVerifier = HostnameVerifier { _, session ->
-            try {
-                val peer = session.peerCertificates
-                peer.size == 1 && peer[0] is X509Certificate &&
-                    MessageDigest.isEqual((peer[0] as X509Certificate).encoded, server.encoded)
-            } catch (_: Exception) { false }
-        }
-        val client = OkHttpClient.Builder()
+        val requestClient = client.newBuilder()
             .sslSocketFactory(tls.socketFactory, trustManager)
-            .hostnameVerifier(hostnameVerifier)
-            .proxy(Proxy.NO_PROXY)
-            .connectTimeout(3, TimeUnit.SECONDS)
-            .readTimeout(timeout.toLong(), TimeUnit.MILLISECONDS)
             .build()
 
         val urlBuilder = HttpUrl.Builder()
             .scheme("https")
             .host(host)
             .port(port)
-            .addPathSegments(path.trimStart('/'))
-            .addQueryParameter("uniqueid", id.uniqueId)
-            .addQueryParameter("uuid", java.util.UUID.randomUUID().toString())
+            .addPathSegment(path.trimStart('/'))
         params.forEach { (name, value) -> urlBuilder.addQueryParameter(name, value) }
-        val request = Request.Builder()
-            .url(urlBuilder.build())
-            .get()
-            .header("User-Agent", "NovaLink/$APP_VERSION")
-            .build()
+        // Same query construction and ordering as Moonlight's getCompleteUrl().
+        urlBuilder.addQueryParameter("uniqueid", id.uniqueId)
+            .addQueryParameter("uuid", java.util.UUID.randomUUID().toString())
 
-        return client.newCall(request).execute().use { response ->
-            val body = response.body?.string().orEmpty().take(65536)
-            check(response.isSuccessful) {
-                "Sunshine HTTPS ${response.code}: ${xml(body, "status_message").ifBlank { response.message }}"
-            }
-            val appStatus = Regex("<root[^>]*status_code=\\\"(\\\\d+)\\\"", RegexOption.IGNORE_CASE)
-                .find(body)?.groupValues?.get(1)?.toIntOrNull()
-            check(appStatus == null || appStatus == 200) {
-                "Sunshine rejected the request (status $appStatus): ${xml(body, "status_message")}"
+        val request = Request.Builder().url(urlBuilder.build()).get().build()
+        return requestClient.newCall(request).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw IllegalStateException("Sunshine HTTPS ${response.code}: ${response.message}")
             }
             body
         }
