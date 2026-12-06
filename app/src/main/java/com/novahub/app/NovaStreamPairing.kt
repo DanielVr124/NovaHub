@@ -215,7 +215,12 @@ class NovaStreamPairing(private val context: Context) {
         return try {
             val status = c.responseCode
             val body = (if (status in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText().take(65536) }.orEmpty()
-            check(status in 200..299) { "Sunshine HTTP $status: ${statusMessage(body)}" }
+            check(status in 200..299) { "Sunshine HTTP $status at $host:$port: ${statusMessage(body).ifBlank { "No response details" }}" }
+            val appStatus = Regex("<root[^>]*status_code="(\\d+)"", RegexOption.IGNORE_CASE)
+                .find(body)?.groupValues?.get(1)?.toIntOrNull()
+            check(appStatus == null || appStatus == 200) {
+                "Sunshine pairing API rejected the request (status $appStatus): ${statusMessage(body).ifBlank { "No status message" }}"
+            }
             body
         } finally { c.disconnect() }
     }
