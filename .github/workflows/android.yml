@@ -1,8 +1,8 @@
-name: Build NovaHub APK
+name: Build NovaLink APK
 
 on:
   push:
-    branches: [main]
+    branches: [main, feature/novalink-windowed-client]
   workflow_dispatch:
 
 permissions:
@@ -41,7 +41,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$NOVAHUB_SIGNING_BUNDLE" ]; then
-            echo "::error::Missing NOVAHUB_SIGNING_BUNDLE. Add the single NovaHub signing secret in repository Settings > Secrets and variables > Actions."
+            echo "::error::Missing NOVAHUB_SIGNING_BUNDLE signing secret."
             exit 1
           fi
           echo "$NOVAHUB_SIGNING_BUNDLE" | base64 --decode > "$RUNNER_TEMP/novahub-signing-bundle.zip"
@@ -51,13 +51,12 @@ jobs:
           cat "$RUNNER_TEMP/novahub-signing/signing.properties" >> "$GITHUB_ENV"
 
       - name: Build signed release APK
-        run: |
-          gradle --no-daemon assembleRelease -PversionCode=${{ github.run_number }}
+        run: gradle --no-daemon assembleRelease -PversionCode=${{ github.run_number }}
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: NovaHub-signed-apk
+          name: NovaLink-signed-apk
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 14
