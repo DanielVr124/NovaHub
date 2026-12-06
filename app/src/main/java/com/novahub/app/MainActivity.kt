@@ -12,6 +12,9 @@ import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.view.ViewGroup
+import android.view.SurfaceView
+import android.view.SurfaceHolder
+import android.widget.FrameLayout
 import android.graphics.Color
 import java.util.concurrent.Executors
 import org.json.JSONArray
@@ -19,6 +22,10 @@ import org.json.JSONObject
 
 class MainActivity : Activity() {
     private lateinit var webView: WebView
+    private lateinit var rootLayout: FrameLayout
+    private lateinit var streamSurfaceView: SurfaceView
+    private var streamClient: NovaStreamRtspClient? = null
+    private var pendingStreamStart: (() -> Unit)? = null
     private lateinit var nsdManager: NsdManager
     private var discoveryListener: NsdManager.DiscoveryListener? = null
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -31,6 +38,26 @@ class MainActivity : Activity() {
         window.statusBarColor = Color.rgb(8, 11, 24)
         window.navigationBarColor = Color.rgb(8, 11, 24)
         nsdManager = getSystemService(Context.NSD_SERVICE) as NsdManager
+
+        rootLayout = FrameLayout(this)
+        streamSurfaceView = SurfaceView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            visibility = android.view.View.GONE
+        }
+        streamSurfaceView.holder.addCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) {
+                pendingStreamStart?.invoke()
+                pendingStreamStart = null
+            }
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) { }
+            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                streamClient?.stop()
+                streamClient = null
+            }
+        })
 
         webView = WebView(this).apply {
             layoutParams = ViewGroup.LayoutParams(
@@ -49,7 +76,11 @@ class MainActivity : Activity() {
             webChromeClient = WebChromeClient()
             loadUrl("file:///android_asset/index.html")
         }
-        setContentView(webView)
+        rootLayout.addView(streamSurfaceView)
+        rootLayout.addView(webView, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+        setContentView(rootLayout)
     }
 
     private fun sendHosts() {
@@ -166,6 +197,58 @@ class MainActivity : Activity() {
             }
         }
 
+        @JavascriptInterface fun startStream(sessionUrl: String, width: Int, height: Int, fps: Int, bitrate: Int) {
+            val cleanUrl = sessionUrl.trim()
+            if (!cleanUrl.startsWith("rtsp://") && !cleanUrl.startsWith("rtspenc://")) return
+            runOnUiThread {
+                streamClient?.stop()
+                streamSurfaceView.visibility = android.view.View.VISIBLE
+                webView.visibility = android.view.View.GONE
+                val start = {
+                    try {
+                        val client = NovaStreamRtspClient(
+                            cleanUrl, streamSurfaceView.holder.surface,
+                            width.coerceIn(640, 3840), height.coerceIn(360, 2160),
+                            fps.coerceIn(30, 120), bitrate.coerceIn(1, 200),
+                            onStatus = { status ->
+                                mainHandler.post {
+                                    if (::webView.isInitialized) webView.evaluateJavascript(
+                                        "window.novaLinkOnStreamState && window.novaLinkOnStreamState(" + JSONObject.quote(status) + ")", null
+                                    )
+                                }
+                            },
+                            onStats = { packets, bytes ->
+                                mainHandler.post {
+                                    if (::webView.isInitialized) webView.evaluateJavascript(
+                                        "window.novaLinkOnStreamStats && window.novaLinkOnStreamStats($packets,$bytes)", null
+                                    )
+                                }
+                            }
+                        )
+                        streamClient = client
+                        client.start()
+                    } catch (e: Exception) {
+                        streamSurfaceView.visibility = android.view.View.GONE
+                        webView.visibility = android.view.View.VISIBLE
+                        webView.evaluateJavascript(
+                            "window.novaLinkOnStreamState && window.novaLinkOnStreamState(" + JSONObject.quote(e.message ?: "Unable to start video") + ")", null
+                        )
+                    }
+                }
+                if (streamSurfaceView.holder.surface.isValid) start() else pendingStreamStart = start
+            }
+        }
+
+        @JavascriptInterface fun stopStream() {
+            runOnUiThread {
+                pendingStreamStart = null
+                streamClient?.stop()
+                streamClient = null
+                streamSurfaceView.visibility = android.view.View.GONE
+                webView.visibility = android.view.View.VISIBLE
+            }
+        }
+
         @JavascriptInterface fun startDesktop(host: String, width: Int, height: Int, fps: Int, bitrate: Int) {
             val cleanHost = host.trim()
             if (cleanHost.isBlank() || cleanHost.length > 253) return
@@ -204,6 +287,8 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         stopDiscovery()
+        streamClient?.stop()
+        streamClient = null
         networkExecutor.shutdownNow()
         if (::webView.isInitialized) webView.destroy()
         super.onDestroy()
