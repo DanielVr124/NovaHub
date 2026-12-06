@@ -177,7 +177,7 @@ class NovaStreamPairing(private val context: Context) {
         }
         val tls = SSLContext.getInstance("TLS").apply { init(km.keyManagers, arrayOf<TrustManager>(trust), rng) }
         val base = mapOf("uniqueid" to id.uniqueId) + params +
-            ("uuid" to randomHex(16))
+            ("uuid" to java.util.UUID.randomUUID().toString().uppercase())
         val c = URL("https://${urlHost(host)}:$port$path?${query(base)}").openConnection() as HttpsURLConnection
         c.sslSocketFactory = tls.socketFactory
         // Sunshine's self-signed GameStream certificate commonly has no SAN.
@@ -245,13 +245,13 @@ class NovaStreamPairing(private val context: Context) {
             )) {
             storedUuid
         } else {
-            randomHex(16).also { prefs.edit().putString("uuid", it).apply() }
+            java.util.UUID.randomUUID().toString().uppercase().also { prefs.edit().putString("uuid", it).apply() }
         }
         return Identity(kp, cert, pem(cert), unique, uuid)
     }
 
     private fun get(host: String, port: Int, path: String, params: Map<String, String>, timeout: Int = 8000): String {
-        val requestParams = params + ("uuid" to randomHex(16))
+        val requestParams = params + ("uuid" to java.util.UUID.randomUUID().toString().uppercase())
         val url = URL("http://${urlHost(host)}:$port$path?${query(requestParams)}")
         val c = url.openConnection() as HttpURLConnection
         c.connectTimeout = 6000; c.readTimeout = timeout; c.requestMethod = "GET"
@@ -282,7 +282,7 @@ class NovaStreamPairing(private val context: Context) {
             }
         }
         val tls = SSLContext.getInstance("TLS").apply { init(km.keyManagers, arrayOf<TrustManager>(trust), rng) }
-        val requestParams = params + ("uuid" to randomHex(16))
+        val requestParams = params + ("uuid" to java.util.UUID.randomUUID().toString().uppercase())
         val c = URL("https://${urlHost(host)}:$port$path?${query(requestParams)}").openConnection() as HttpsURLConnection
         c.sslSocketFactory = tls.socketFactory
         c.hostnameVerifier = javax.net.ssl.HostnameVerifier { _, session ->
