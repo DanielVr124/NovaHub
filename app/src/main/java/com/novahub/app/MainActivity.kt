@@ -291,6 +291,19 @@ class MainActivity : Activity() {
         }
     }
 
+    @Deprecated("Deprecated in Android API 33")
+    override fun onBackPressed() {
+        if (streamClient != null || streamSurfaceView.visibility == android.view.View.VISIBLE) {
+            pendingStreamStart = null
+            streamClient?.stop()
+            streamClient = null
+            streamSurfaceView.visibility = android.view.View.GONE
+            webView.visibility = android.view.View.VISIBLE
+            return
+        }
+        super.onBackPressed()
+    }
+
     override fun onDestroy() {
         stopDiscovery()
         streamClient?.stop()
