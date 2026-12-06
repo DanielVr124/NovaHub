@@ -251,19 +251,24 @@ class NovaStreamRtspClient(
     private fun startPings() {
         pingWorker = thread(name = "NovaStream-Ping", isDaemon = true) {
             var seq = 0
+            var lastMediaPing = 0L
             val payload = ByteArray(20)
             val token = pingPayload.toByteArray(Charsets.US_ASCII).copyOf(16)
             while (running.get()) {
                 try {
-                    if (pingPayload.isNotBlank()) {
-                        System.arraycopy(token, 0, payload, 0, 16)
-                        ByteBuffer.wrap(payload, 16, 4).order(ByteOrder.BIG_ENDIAN).putInt(seq++)
-                        videoSocket?.send(DatagramPacket(payload, payload.size, InetAddress.getByName(host), videoServerPort))
-                        audioSocket?.send(DatagramPacket(payload, payload.size, InetAddress.getByName(host), audioServerPort))
-                    } else {
-                        val legacy = "PING".toByteArray()
-                        videoSocket?.send(DatagramPacket(legacy, legacy.size, InetAddress.getByName(host), videoServerPort))
-                        audioSocket?.send(DatagramPacket(legacy, legacy.size, InetAddress.getByName(host), audioServerPort))
+                    val now = System.currentTimeMillis()
+                    if (now - lastMediaPing >= 500) {
+                        if (pingPayload.isNotBlank()) {
+                            System.arraycopy(token, 0, payload, 0, 16)
+                            ByteBuffer.wrap(payload, 16, 4).order(ByteOrder.BIG_ENDIAN).putInt(seq++)
+                            videoSocket?.send(DatagramPacket(payload, payload.size, InetAddress.getByName(host), videoServerPort))
+                            audioSocket?.send(DatagramPacket(payload, payload.size, InetAddress.getByName(host), audioServerPort))
+                        } else {
+                            val legacy = "PING".toByteArray()
+                            videoSocket?.send(DatagramPacket(legacy, legacy.size, InetAddress.getByName(host), videoServerPort))
+                            audioSocket?.send(DatagramPacket(legacy, legacy.size, InetAddress.getByName(host), audioServerPort))
+                        }
+                        lastMediaPing = now
                     }
                     if (enetHandle != 0L) {
                         sendControl(0x0200, ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putInt(4).putInt(0).array())
