@@ -48,6 +48,11 @@ jobs:
           mkdir -p "$RUNNER_TEMP/novahub-signing"
           unzip -q "$RUNNER_TEMP/novahub-signing-bundle.zip" -d "$RUNNER_TEMP/novahub-signing"
           echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/novahub-signing/novahub-release.jks" >> "$GITHUB_ENV"
+          while IFS='=' read -r key value; do
+            case "$key" in
+              ANDROID_KEYSTORE_PASSWORD|ANDROID_KEY_PASSWORD) echo "::add-mask::$value" ;;
+            esac
+          done < "$RUNNER_TEMP/novahub-signing/signing.properties"
           cat "$RUNNER_TEMP/novahub-signing/signing.properties" >> "$GITHUB_ENV"
 
       - name: Build signed release APK
