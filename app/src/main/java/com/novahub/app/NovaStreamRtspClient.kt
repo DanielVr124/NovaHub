@@ -87,7 +87,6 @@ class NovaStreamRtspClient(
         if (enetHandle != 0L) {
             try { NovaStreamEnet.nativeClose(enetHandle) } catch (_: Exception) {}
             enetHandle = 0L
-            try { NovaStreamEnet.nativeDeinitialize() } catch (_: Exception) {}
         }
         try { decoder?.stop() } catch (_: Exception) {}
         try { decoder?.release() } catch (_: Exception) {}
