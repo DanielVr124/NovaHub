@@ -6,6 +6,8 @@ plugins {
 def signingStoreFile = System.getenv("ANDROID_KEYSTORE_FILE")
 
 dependencies {
+    // Use the same HTTP stack as Moonlight for GameStream HTTPS requests.
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
     implementation 'org.bouncycastle:bcprov-jdk18on:1.80'
     implementation 'org.bouncycastle:bcpkix-jdk18on:1.80'
 }
