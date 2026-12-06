@@ -38,17 +38,24 @@ class NovaStreamPairing(private val context: Context) {
     fun isPaired(host: String) = context.getSharedPreferences(PREFS, 0)
         .contains("host:" + host.trim().removePrefix("[").removeSuffix("]"))
 
-    fun pair(hostValue: String, httpPort: Int, httpsPort: Int, pin: String): JSONObject {
+    fun pair(hostValue: String, httpPort: Int, httpsPort: Int, pin: String, onPinReady: () -> Unit = {}): JSONObject {
         require(pin.matches(Regex("\\d{4}"))) { "PIN must be four digits" }
         val host = hostValue.trim().removePrefix("[").removeSuffix("]")
         require(host.isNotBlank() && httpPort in 1..65535 && httpsPort in 1..65535)
         val id = identity()
+        // Query the server generation first: GameStream before Gen 7 uses SHA-1,
+        // while Gen 7 and Sunshine use SHA-256 for the PIN-derived AES key.
+        val serverInfo = get(host, httpPort, "/serverinfo", mapOf("uniqueid" to id.uniqueId))
+        val serverMajor = xml(serverInfo, "appversion").substringBefore(".").toIntOrNull()
+            ?: throw IllegalStateException("Sunshine did not report a valid appversion")
+        val hashName = if (serverMajor >= 7) "SHA-256" else "SHA-1"
         val salt = ByteArray(16).also(rng::nextBytes)
-        val aesKey = MessageDigest.getInstance("SHA-256")
+        val aesKey = MessageDigest.getInstance(hashName)
             .digest(salt + pin.toByteArray(StandardCharsets.US_ASCII)).copyOf(16)
         val base = mapOf("uniqueid" to id.uniqueId, "uuid" to id.uuid, "devicename" to DEVICE, "updateState" to "1")
 
-        // Sunshine holds getservercert open until the displayed PIN is entered on the PC.
+        // This request creates the pending PIN entry and stays open until approval.
+        onPinReady()
         val first = get(host, httpPort, "/pair", base + mapOf(
             "phrase" to "getservercert", "salt" to salt.hex(),
             "clientcert" to id.pem.toByteArray(StandardCharsets.UTF_8).hex()
@@ -162,7 +169,8 @@ class NovaStreamPairing(private val context: Context) {
             val body = (if (status in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText().take(65536) }.orEmpty()
             check(status in 200..299) { "Sunshine HTTPS $status: ${xml(body, "status_message")}" }
             val appStatus = Regex("<root[^>]*status_code=\"(\\d+)\"", RegexOption.IGNORE_CASE)
-            check(appStatus == null || appStatus == 200) { "Sunshine rejected the request: ${xml(body, "status_message")}" }
+                .find(body)?.groupValues?.get(1)?.toIntOrNull()
+            check(appStatus == null || appStatus == 200) { "Sunshine rejected the request (status $appStatus): ${xml(body, "status_message")}" }
             body
         } finally { c.disconnect() }
     }
@@ -193,8 +201,13 @@ class NovaStreamPairing(private val context: Context) {
         // and a canonical UUID string. Older NovaLink builds stored 16-byte hex
         // values for both, so migrate those values before the first pairing attempt.
         // Match Moonlight Android: stable shared 8-byte ID, fresh UUID per request.
-        val unique = "0123456789ABCDEF"
-        prefs.edit().putString("unique_id", unique).apply()
+        val savedUnique = prefs.getString("unique_id", null)
+        val unique = if (savedUnique != null && savedUnique.matches(Regex("[0-9a-fA-F]{16}"))) {
+            savedUnique.uppercase()
+        } else {
+            ByteArray(8).also(rng::nextBytes).hex().uppercase()
+                .also { prefs.edit().putString("unique_id", it).apply() }
+        }
         val storedUuid = prefs.getString("uuid", null)
         val uuid = if (storedUuid != null && storedUuid.matches(
                 Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}")
@@ -216,7 +229,7 @@ class NovaStreamPairing(private val context: Context) {
             val status = c.responseCode
             val body = (if (status in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText().take(65536) }.orEmpty()
             check(status in 200..299) { "Sunshine HTTP $status at $host:$port: ${statusMessage(body).ifBlank { "No response details" }}" }
-            val appStatus = Regex("<root[^>]*status_code=\\\"(\\\\d+)\\\"", RegexOption.IGNORE_CASE)
+            val appStatus = Regex("<root[^>]*status_code=\"(\\d+)\"", RegexOption.IGNORE_CASE)
                 .find(body)?.groupValues?.get(1)?.toIntOrNull()
             check(appStatus == null || appStatus == 200) {
                 "Sunshine pairing API rejected the request (status $appStatus): ${statusMessage(body).ifBlank { "No status message" }}"
