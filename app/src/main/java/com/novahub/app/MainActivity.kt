@@ -126,28 +126,29 @@ class MainActivity : Activity() {
         discoveryExecutor.execute {
             val target = InetAddress.getByName("239.255.255.250")
             val query = (
-                "M-SEARCH * HTTP/1.1\\r\\n" +
-                "HOST: 239.255.255.250:1900\\r\\n" +
-                "MAN: \"ssdp:discover\"\\r\\n" +
-                "MX: 2\\r\\n" +
-                "ST: urn:schemas-upnp-org:device:MediaServer:1\\r\\n\\r\\n"
+                "M-SEARCH * HTTP/1.1\r\n" +
+                "HOST: 239.255.255.250:1900\r\n" +
+                "MAN: \"ssdp:discover\"\r\n" +
+                "MX: 2\r\n" +
+                "ST: urn:schemas-upnp-org:device:MediaServer:1\r\n\r\n"
             ).toByteArray(Charsets.US_ASCII)
             var socket: DatagramSocket? = null
             try {
-                socket = DatagramSocket().apply { soTimeout = 1200; broadcast = true }
-                discoverySocket = socket
+                val activeSocket = DatagramSocket().apply { soTimeout = 1200; broadcast = true }
+                socket = activeSocket
+                discoverySocket = activeSocket
                 val packet = DatagramPacket(query, query.size, target, 1900)
                 repeat(3) {
                     if (!discoveryRunning) return@repeat
-                    socket.send(packet)
+                    activeSocket.send(packet)
                     val until = System.currentTimeMillis() + 2600
                     while (discoveryRunning && System.currentTimeMillis() < until) {
                         try {
                             val buffer = ByteArray(8192)
                             val response = DatagramPacket(buffer, buffer.size)
-                            socket.receive(response)
+                            activeSocket.receive(response)
                             val headers = String(response.data, 0, response.length, Charsets.ISO_8859_1)
-                            val location = Regex("(?im)^LOCATION\\s*:\\s*(https?://[^\\r\\n]+)")
+                            val location = Regex("(?im)^LOCATION\\s*:\\s*(https?://[^\r\n]+)")
                                 .find(headers)?.groupValues?.getOrNull(1)?.trim() ?: continue
                             val uri = try { URI(location) } catch (_: Exception) { continue }
                             val host = uri.host ?: response.address.hostAddress ?: continue
