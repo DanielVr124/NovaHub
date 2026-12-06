@@ -7,14 +7,14 @@ NovaLink is a Meta Quest-compatible Android window app for streaming a Windows d
 - NovaLink-only interface (the former NovaDrop, NovaClipboard, and NovaNotes prototype tiles have been removed).
 - Wide-panel responsive UI designed for a Quest floating window.
 - Sunshine host discovery using Android NSD/mDNS for `_nvstream._tcp.`.
-- Native asynchronous Sunshine `/serverinfo` reachability checks with HTTP/HTTPS endpoint fallback and connection feedback in the UI.
+- Native asynchronous Sunshine `/serverinfo` reachability checks with HTTP/HTTPS endpoint fallback and connection feedback in the UI.\n- NovaStream device capability inspection using Android `MediaCodec` for AV1, HEVC, H.264, and VP9, including hardware-decoder preference and reported 720p60/1080p60/4K60 support.
 - Manual host entry and locally saved PC cards.
 - Persistent client preferences for resolution, frame rate, bitrate, codec, and audio.
 - Windowed-mode guidance: use Meta's system window controls for panel placement and resizing.
 
 ## Important status
 
-This is an early client foundation, **not yet a functioning video-streaming client**. The current change implements the Quest-facing interface, network discovery, and a native Sunshine host reachability check. A successful check confirms only that the Sunshine control endpoint responds; it does not pair the client or start a desktop stream. Sunshine pairing, GameStream/Moonlight-compatible session negotiation, video/audio decoding, and controller/mouse/keyboard forwarding still need to be integrated from a native streaming backend. The UI does not claim those functions are already working.
+This is an early client foundation, **not yet a functioning video-streaming client**. The current change implements the Quest-facing interface, network discovery, and a native Sunshine host reachability check. A successful check confirms only that the Sunshine control endpoint responds; it does not pair the client or start a desktop stream. NovaStream is the planned in-house engine. Its first native component now inspects the headset decoder capabilities; it does **not** yet pair with Sunshine or display a live desktop stream. Authenticated GameStream session negotiation, RTSP/RTP transport, audio, and input forwarding remain future implementation work. The UI does not claim those functions are already working.
 
 Meta controls the standard Android app window. The standard Android window API does not expose a supported app-controlled curvature property; NovaLink therefore does not display a fake curvature slider. Resizing and positioning are done with Horizon OS controls.
 
