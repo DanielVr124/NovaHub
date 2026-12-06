@@ -1,0 +1,181 @@
+package com.novahub.app
+
+import android.content.Context
+import android.util.Base64
+import org.bouncycastle.asn1.x500.X500Name
+import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
+import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
+import org.bouncycastle.jce.provider.BouncyCastleProvider
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.math.BigInteger
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import java.security.*
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
+import java.util.Date
+import javax.crypto.Cipher
+import javax.crypto.spec.SecretKeySpec
+import javax.net.ssl.*
+
+/** Native GameStream pairing. The Sunshine certificate is pinned before mutual-TLS verification. */
+class NovaStreamPairing(private val context: Context) {
+    companion object {
+        private const val PREFS = "novastream_pairing"
+        private const val DEVICE = "NovaLink Quest"
+        private const val APP_VERSION = "7.1.431.-1"
+        private val rng = SecureRandom()
+        init { if (Security.getProvider("BC") == null) Security.addProvider(BouncyCastleProvider()) }
+    }
+
+    data class Identity(val pair: KeyPair, val cert: X509Certificate, val pem: String, val uniqueId: String, val uuid: String)
+
+    fun newPin(): String = "%04d".format(rng.nextInt(10000))
+    fun isPaired(host: String) = context.getSharedPreferences(PREFS, 0)
+        .contains("host:" + host.trim().removePrefix("[").removeSuffix("]"))
+
+    fun pair(hostValue: String, httpPort: Int, httpsPort: Int, pin: String): JSONObject {
+        require(pin.matches(Regex("\\d{4}"))) { "PIN must be four digits" }
+        val host = hostValue.trim().removePrefix("[").removeSuffix("]")
+        require(host.isNotBlank() && httpPort in 1..65535 && httpsPort in 1..65535)
+        val id = identity()
+        val salt = ByteArray(16).also(rng::nextBytes)
+        val aesKey = MessageDigest.getInstance("SHA-256")
+            .digest(salt + pin.toByteArray(StandardCharsets.US_ASCII)).copyOf(16)
+        val base = mapOf("uniqueid" to id.uniqueId, "uuid" to id.uuid, "devicename" to DEVICE, "updateState" to "1")
+
+        // Sunshine holds getservercert open until the displayed PIN is entered on the PC.
+        val first = get(host, httpPort, "/pair", base + mapOf(
+            "phrase" to "getservercert", "salt" to salt.hex(),
+            "clientcert" to id.pem.toByteArray(StandardCharsets.UTF_8).hex()
+        ), timeout = 0)
+        check(xml(first, "paired") == "1") { "Sunshine rejected pairing: ${xml(first, "status_message")}" }
+        val serverPem = hex(xml(first, "plaincert"))
+        check(serverPem.isNotEmpty()) { "Sunshine returned no certificate; another pairing may already be pending." }
+        val serverCert = CertificateFactory.getInstance("X.509")
+            .generateCertificate(ByteArrayInputStream(serverPem)) as X509Certificate
+        val aes = Cipher.getInstance("AES/ECB/NoPadding")
+        val challenge = ByteArray(16).also(rng::nextBytes)
+        fun crypt(mode: Int, bytes: ByteArray) = aes.apply { init(mode, SecretKeySpec(aesKey, "AES")) }.doFinal(bytes)
+
+        val second = get(host, httpPort, "/pair", base + mapOf("clientchallenge" to crypt(Cipher.ENCRYPT_MODE, challenge).hex()))
+        check(xml(second, "paired") == "1") { "Sunshine rejected the client challenge" }
+        val response = crypt(Cipher.DECRYPT_MODE, hex(xml(second, "challengeresponse")))
+        check(response.size == 48) { "Invalid Sunshine challenge response" }
+        val serverHash = response.copyOfRange(0, 32)
+        val serverChallenge = response.copyOfRange(32, 48)
+        val clientSecret = ByteArray(16).also(rng::nextBytes)
+        val clientHash = MessageDigest.getInstance("SHA-256").digest(challenge + serverCert.signature + clientSecret)
+        val third = get(host, httpPort, "/pair", base + mapOf(
+            "serverchallengeresp" to crypt(Cipher.ENCRYPT_MODE, clientHash).hex()
+        ))
+        check(xml(third, "paired") == "1") { "Sunshine rejected the challenge response" }
+        val pairingSecret = hex(xml(third, "pairingsecret"))
+        check(pairingSecret.size > 16) { "Invalid Sunshine pairing signature" }
+        val serverSecret = pairingSecret.copyOfRange(0, 16)
+        val verifyServer = Signature.getInstance("SHA256withRSA").apply {
+            initVerify(serverCert.publicKey); update(serverSecret)
+        }
+        check(verifyServer.verify(pairingSecret.copyOfRange(16, pairingSecret.size))) { "Sunshine certificate signature failed" }
+        val expected = MessageDigest.getInstance("SHA-256").digest(challenge + serverCert.signature + serverSecret)
+        check(MessageDigest.isEqual(serverHash, expected)) { "Incorrect PIN or possible man-in-the-middle" }
+
+        val signClient = Signature.getInstance("SHA256withRSA").apply { initSign(id.pair.private); update(clientSecret) }
+        val fourth = get(host, httpPort, "/pair", base + mapOf(
+            "clientpairingsecret" to (clientSecret + signClient.sign()).hex()
+        ))
+        check(xml(fourth, "paired") == "1") { "Sunshine did not authorize NovaLink" }
+
+        val final = getPinned(host, httpsPort, "/pair", base + mapOf("phrase" to "pairchallenge"), serverCert, id)
+        check(xml(final, "paired") == "1") { "Mutual TLS pairing verification failed" }
+        context.getSharedPreferences(PREFS, 0).edit()
+            .putString("host:$host", Base64.encodeToString(serverCert.encoded, Base64.NO_WRAP)).apply()
+        return JSONObject().put("ok", true).put("paired", true).put("host", host)
+            .put("message", "NovaLink successfully paired with Sunshine")
+    }
+
+    private fun identity(): Identity {
+        val prefs = context.getSharedPreferences(PREFS, 0)
+        val keyBytes = prefs.getString("client_key", null)?.let { Base64.decode(it, Base64.NO_WRAP) }
+        val certBytes = prefs.getString("client_cert", null)?.let { Base64.decode(it, Base64.NO_WRAP) }
+        val kp: KeyPair
+        val cert: X509Certificate
+        if (keyBytes != null && certBytes != null) {
+            val privateKey = KeyFactory.getInstance("RSA").generatePrivate(java.security.spec.PKCS8EncodedKeySpec(keyBytes))
+            cert = CertificateFactory.getInstance("X.509").generateCertificate(ByteArrayInputStream(certBytes)) as X509Certificate
+            kp = KeyPair(cert.publicKey, privateKey)
+        } else {
+            val gen = KeyPairGenerator.getInstance("RSA").apply { initialize(2048, rng) }
+            kp = gen.generateKeyPair()
+            val now = System.currentTimeMillis()
+            val name = X500Name("CN=NovaLink Quest")
+            val builder = JcaX509v3CertificateBuilder(name, BigInteger(159, rng), Date(now - 86400000),
+                Date(now + 20L * 365 * 86400000), name, kp.public)
+            cert = JcaX509CertificateConverter().setProvider("BC").getCertificate(
+                builder.build(JcaContentSignerBuilder("SHA256withRSA").setProvider("BC").build(kp.private)))
+            prefs.edit().putString("client_key", Base64.encodeToString(kp.private.encoded, Base64.NO_WRAP))
+                .putString("client_cert", Base64.encodeToString(cert.encoded, Base64.NO_WRAP)).apply()
+        }
+        val unique = prefs.getString("unique_id", null) ?: randomHex(16).also { prefs.edit().putString("unique_id", it).apply() }
+        val uuid = prefs.getString("uuid", null) ?: randomHex(16).also { prefs.edit().putString("uuid", it).apply() }
+        return Identity(kp, cert, pem(cert), unique, uuid)
+    }
+
+    private fun get(host: String, port: Int, path: String, params: Map<String, String>, timeout: Int = 8000): String {
+        val url = URL("http://${urlHost(host)}:$port$path?${query(params)}")
+        val c = url.openConnection() as HttpURLConnection
+        c.connectTimeout = 6000; c.readTimeout = timeout; c.requestMethod = "GET"
+        c.setRequestProperty("User-Agent", "NovaLink/$APP_VERSION")
+        return try {
+            val status = c.responseCode
+            val body = (if (status in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText().take(65536) }.orEmpty()
+            check(status in 200..299) { "Sunshine HTTP $status: ${xml(body, "status_message")}" }
+            body
+        } finally { c.disconnect() }
+    }
+
+    private fun getPinned(host: String, port: Int, path: String, params: Map<String, String>,
+                          server: X509Certificate, id: Identity): String {
+        val store = KeyStore.getInstance(KeyStore.getDefaultType()).apply { load(null) }
+        store.setKeyEntry("novalink", id.pair.private, CharArray(0), arrayOf(id.cert))
+        val km = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply { init(store, CharArray(0)) }
+        val trust = object : X509TrustManager {
+            override fun getAcceptedIssuers() = arrayOf(server)
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+            override fun checkServerTrusted(chain: Array<out X509Certificate>, authType: String?) {
+                check(chain.any { MessageDigest.isEqual(it.encoded, server.encoded) }) { "Sunshine certificate changed after pairing" }
+            }
+        }
+        val tls = SSLContext.getInstance("TLS").apply { init(km.keyManagers, arrayOf<TrustManager>(trust), rng) }
+        val c = URL("https://${urlHost(host)}:$port$path?${query(params)}").openConnection() as HttpsURLConnection
+        c.sslSocketFactory = tls.socketFactory; c.connectTimeout = 6000; c.readTimeout = 8000
+        c.requestMethod = "GET"; c.setRequestProperty("User-Agent", "NovaLink/$APP_VERSION")
+        return try {
+            val status = c.responseCode
+            val body = (if (status in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText().take(65536) }.orEmpty()
+            check(status in 200..299) { "Sunshine HTTPS $status: ${xml(body, "status_message")}" }
+            body
+        } finally { c.disconnect() }
+    }
+
+    private fun pem(cert: X509Certificate) = "-----BEGIN CERTIFICATE-----\n" +
+        Base64.encodeToString(cert.encoded, Base64.NO_WRAP).chunked(64).joinToString("\n") +
+        "\n-----END CERTIFICATE-----\n"
+    private fun xml(body: String, tag: String) = Regex("<$tag(?:\\s[^>]*)?>(.*?)</$tag>",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)).find(body)?.groupValues?.get(1)?.trim().orEmpty()
+    private fun query(p: Map<String, String>) = p.entries.joinToString("&") {
+        URLEncoder.encode(it.key, "UTF-8") + "=" + URLEncoder.encode(it.value, "UTF-8")
+    }
+    private fun urlHost(h: String) = if (h.contains(":") && !h.startsWith("[")) "[$h]" else h
+    private fun randomHex(n: Int) = ByteArray(n).also(rng::nextBytes).hex()
+    private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
+    private fun hex(s: String): ByteArray {
+        val v = s.trim()
+        require(v.length % 2 == 0 && v.matches(Regex("[0-9a-fA-F]*"))) { "Invalid hexadecimal response from Sunshine" }
+        return ByteArray(v.length / 2) { i -> v.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+    }
+}
