@@ -118,6 +118,17 @@ class MainActivity : Activity() {
     inner class NovaLinkBridge {
         @JavascriptInterface fun startDiscovery() = startDiscovery()
         @JavascriptInterface fun stopDiscovery() = stopDiscovery()
+
+        @JavascriptInterface fun inspectStreamDevice() {
+            networkExecutor.execute {
+                val result = NovaStreamEngine.inspectDevice()
+                mainHandler.post {
+                    if (::webView.isInitialized) webView.evaluateJavascript(
+                        "window.novaLinkOnStreamCapabilities && window.novaLinkOnStreamCapabilities(" + result.toString() + ")", null
+                    )
+                }
+            }
+        }
         @JavascriptInterface fun addManualHost(name: String, host: String, port: Int) {
             val cleanHost = host.trim()
             if (cleanHost.isBlank() || cleanHost.length > 253 || port !in 1..65535) return
