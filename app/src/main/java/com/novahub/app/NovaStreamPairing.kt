@@ -69,7 +69,7 @@ class NovaStreamPairing(private val context: Context) {
         val serverHash = response.copyOfRange(0, 32)
         val serverChallenge = response.copyOfRange(32, 48)
         val clientSecret = ByteArray(16).also(rng::nextBytes)
-        val clientHash = MessageDigest.getInstance("SHA-256").digest(challenge + serverCert.signature + clientSecret)
+        val clientHash = MessageDigest.getInstance("SHA-256").digest(serverChallenge + id.cert.signature + clientSecret)
         val third = get(host, httpPort, "/pair", base + mapOf(
             "serverchallengeresp" to crypt(Cipher.ENCRYPT_MODE, clientHash).hex()
         ))
