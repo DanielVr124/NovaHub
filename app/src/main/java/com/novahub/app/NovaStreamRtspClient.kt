@@ -97,11 +97,11 @@ class NovaStreamRtspClient(
     private fun request(method: String, path: String, headers: Map<String, String> = emptyMap(), body: String = ""): RtspResponse {
         val socket=Socket();socket.tcpNoDelay=true;socket.connect(InetSocketAddress(host,port),5000);socket.soTimeout=8000
         val seq=cseq++
-        val out=buildString { append("$method $path RTSP/1.0\\r\\n");append("CSeq: $seq\\r\\n");append("X-GS-ClientVersion: 14\\r\\n");append("Host: $host:$port\\r\\n");append("User-Agent: NovaLink/$APP_VERSION\\r\\n");append("Connection: close\\r\\n");headers.forEach{(k,v)->append("$k: $v\\r\\n")};if(body.isNotEmpty()){append("Content-Type: application/sdp\\r\\n");append("Content-Length: ${body.toByteArray(Charsets.UTF_8).size}\\r\\n")};append("\\r\\n");append(body) }
+        val out=buildString { append("$method $path RTSP/1.0\r\n");append("CSeq: $seq\r\n");append("X-GS-ClientVersion: 14\r\n");append("Host: $host:$port\r\n");append("User-Agent: NovaLink/$APP_VERSION\r\n");append("Connection: close\r\n");headers.forEach{(k,v)->append("$k: $v\r\n")};if(body.isNotEmpty()){append("Content-Type: application/sdp\r\n");append("Content-Length: ${body.toByteArray(Charsets.UTF_8).size}\r\n")};append("\r\n");append(body) }
         try {
             socket.getOutputStream().write(out.toByteArray(Charsets.UTF_8));socket.getOutputStream().flush();val input=socket.getInputStream();val hb=ByteArrayOutputStream();var state=0
             while(hb.size()<65536&&state<4){val v=input.read();check(v>=0){"Sunshine closed the RTSP connection before responding to $method"};hb.write(v);state=when{state==0&&v==13->1;state==1&&v==10->2;state==2&&v==13->3;state==3&&v==10->4;v==13->1;else->0}}
-            check(state==4){"Malformed RTSP headers for $method"};val lines=hb.toString("UTF-8").dropLast(4).split("\\r\\n");val status=Regex("RTSP/1\\\\.0\\\\s+(\\\\d+)").find(lines.first())?.groupValues?.get(1)?.toIntOrNull()?:0
+            check(state==4){"Malformed RTSP headers for $method"};val lines=hb.toString("UTF-8").dropLast(4).split("\r\n");val status=Regex("RTSP/1\\.0\\s+(\\d+)").find(lines.first())?.groupValues?.get(1)?.toIntOrNull()?:0
             val map=linkedMapOf<String,String>();lines.drop(1).forEach{line->val at=line.indexOf(':');if(at>0)map[line.substring(0,at).trim().lowercase()]=line.substring(at+1).trim()}
             val length=map["content-length"]?.toIntOrNull()?.coerceIn(0,1024*1024)?:0;val bytes=ByteArray(length);var offset=0;while(offset<length){val count=input.read(bytes,offset,length-offset);check(count>0){"Incomplete RTSP body for $method"};offset+=count}
             check(status in 200..299){"$method failed: RTSP $status"};return RtspResponse(status,map,bytes.toString(Charsets.UTF_8))
