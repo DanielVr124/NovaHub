@@ -161,7 +161,7 @@ class NovaStreamPairing(private val context: Context) {
             val status = c.responseCode
             val body = (if (status in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText().take(65536) }.orEmpty()
             check(status in 200..299) { "Sunshine HTTPS $status: ${xml(body, "status_message")}" }
-            val appStatus = Regex("<root[^>]*status_code=\"(\\d+)\"").find(body)?.groupValues?.get(1)?.toIntOrNull()
+            val appStatus = Regex("<root[^>]*status_code=\"(\\d+)\"", RegexOption.IGNORE_CASE)
             check(appStatus == null || appStatus == 200) { "Sunshine rejected the request: ${xml(body, "status_message")}" }
             body
         } finally { c.disconnect() }
