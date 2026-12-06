@@ -27,6 +27,7 @@ class NovaStreamRtspClient(
     private val height: Int,
     private val fps: Int,
     private val bitrateMbps: Int,
+    private val riKey: ByteArray,
     private val onStatus: (String) -> Unit,
     private val onStats: (Long, Long) -> Unit
 ) {
@@ -44,6 +45,10 @@ class NovaStreamRtspClient(
     private var sessionId = ""
     private var videoServerPort = 47998
     private var audioServerPort = 48000
+    private var controlServerPort = 47999
+    private var connectData = 0
+    private var enetHandle = 0L
+    private var controlSequence = 0
     private var pingPayload = ""
     private var cseq = 1
     private var packetsReceived = 0L
@@ -79,6 +84,11 @@ class NovaStreamRtspClient(
         try { audioSocket?.close() } catch (_: Exception) {}
         try { controlSocket?.close() } catch (_: Exception) {}
         try { pingWorker?.interrupt() } catch (_: Exception) {}
+        if (enetHandle != 0L) {
+            try { NovaStreamEnet.nativeClose(enetHandle) } catch (_: Exception) {}
+            enetHandle = 0L
+            try { NovaStreamEnet.nativeDeinitialize() } catch (_: Exception) {}
+        }
         try { decoder?.stop() } catch (_: Exception) {}
         try { decoder?.release() } catch (_: Exception) {}
         decoder = null
@@ -152,8 +162,11 @@ class NovaStreamRtspClient(
         videoServerPort = serverPort(video.headers["transport"]) ?: 47998
         if (pingPayload.isBlank()) pingPayload = video.headers["x-ss-ping-payload"].orEmpty()
 
-        request("SETUP", target + "streamid=control/13/0",
+        val control = request("SETUP", target + "streamid=control/13/0",
             mapOf("Session" to sessionId, "Transport" to "unicast;X-GS-ClientPort=${controlSocket!!.localPort}-${controlSocket!!.localPort}"))
+        controlServerPort = serverPort(control.headers["transport"]) ?: 47999
+        connectData = control.headers["x-ss-connect-data"]?.toLongOrNull()?.toInt()
+            ?: throw IllegalStateException("Sunshine did not provide ENet session data")
 
         val localIp = DatagramSocket().use { socket ->
             socket.connect(InetAddress.getByName(host), videoServerPort)
@@ -195,6 +208,31 @@ class NovaStreamRtspClient(
         request("ANNOUNCE", target + "streamid=control/13/0",
             mapOf("Session" to sessionId), sdp)
         request("PLAY", target, mapOf("Session" to sessionId))
+        enetHandle = NovaStreamEnet.nativeConnect(host, controlServerPort, 0x30, connectData)
+        check(enetHandle != 0L) { "Could not establish Sunshine's reliable-UDP control channel" }
+        sendControl(0x0302, byteArrayOf(0, 0))
+        sendControl(0x0307, byteArrayOf(0))
+    }
+
+    private fun sendControl(type: Int, payload: ByteArray) {
+        if (enetHandle == 0L) return
+        val plain = ByteBuffer.allocate(4 + payload.size).order(ByteOrder.LITTLE_ENDIAN)
+            .putShort(type.toShort()).putShort(payload.size.toShort()).put(payload).array()
+        val sequence = controlSequence++
+        val iv = ByteArray(12)
+        ByteBuffer.wrap(iv).order(ByteOrder.LITTLE_ENDIAN).putInt(sequence)
+        iv[10] = 'C'.code.toByte()
+        iv[11] = 'C'.code.toByte()
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, javax.crypto.spec.SecretKeySpec(riKey, "AES"),
+            javax.crypto.spec.GCMParameterSpec(128, iv))
+        val sealed = cipher.doFinal(plain)
+        val cipherText = sealed.copyOfRange(0, sealed.size - 16)
+        val tag = sealed.copyOfRange(sealed.size - 16, sealed.size)
+        val packet = ByteBuffer.allocate(8 + 16 + cipherText.size).order(ByteOrder.LITTLE_ENDIAN)
+            .putShort(1).putShort((4 + 16 + cipherText.size).toShort()).putInt(sequence)
+            .put(tag).put(cipherText).array()
+        check(NovaStreamEnet.nativeSend(enetHandle, packet, 0)) { "ENet control packet send failed" }
     }
 
     private fun serverPort(transport: String?): Int? =
@@ -221,13 +259,18 @@ class NovaStreamRtspClient(
                     if (pingPayload.isNotBlank()) {
                         System.arraycopy(token, 0, payload, 0, 16)
                         ByteBuffer.wrap(payload, 16, 4).order(ByteOrder.BIG_ENDIAN).putInt(seq++)
-                        val packet = DatagramPacket(payload, payload.size, InetAddress.getByName(host), videoServerPort)
-                        videoSocket?.send(packet)
+                        videoSocket?.send(DatagramPacket(payload, payload.size, InetAddress.getByName(host), videoServerPort))
+                        audioSocket?.send(DatagramPacket(payload, payload.size, InetAddress.getByName(host), audioServerPort))
                     } else {
                         val legacy = "PING".toByteArray()
                         videoSocket?.send(DatagramPacket(legacy, legacy.size, InetAddress.getByName(host), videoServerPort))
+                        audioSocket?.send(DatagramPacket(legacy, legacy.size, InetAddress.getByName(host), audioServerPort))
                     }
-                    Thread.sleep(500)
+                    if (enetHandle != 0L) {
+                        sendControl(0x0200, ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putInt(4).putInt(0).array())
+                        NovaStreamEnet.nativeService(enetHandle, 0)
+                    }
+                    Thread.sleep(100)
                 } catch (_: Exception) { if (running.get()) Thread.sleep(100) }
             }
         }
