@@ -98,6 +98,74 @@ class NovaStreamPairing(private val context: Context) {
             .put("message", "NovaLink successfully paired with Sunshine")
     }
 
+    fun launchDesktop(hostValue: String, httpsPort: Int, width: Int, height: Int, fps: Int, bitrateMbps: Int): JSONObject {
+        val host = hostValue.trim().removePrefix("[").removeSuffix("]")
+        val id = identity()
+        val prefs = context.getSharedPreferences(PREFS, 0)
+        val certBytes = prefs.getString("host:$host", null)?.let { Base64.decode(it, Base64.NO_WRAP) }
+            ?: throw IllegalStateException("This PC has not been paired with NovaLink yet")
+        val serverCert = CertificateFactory.getInstance("X.509")
+            .generateCertificate(ByteArrayInputStream(certBytes)) as X509Certificate
+        val appsXml = authenticatedGet(host, httpsPort, "/applist", emptyMap(), serverCert, id)
+        val apps = Regex("<App>(.*?)</App>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+            .findAll(appsXml).mapNotNull { match ->
+                val block = match.groupValues[1]
+                val title = xml(block, "AppTitle")
+                val appId = xml(block, "ID").toIntOrNull() ?: return@mapNotNull null
+                if (title.isBlank() || appId <= 0) null else title to appId
+            }.toList()
+        val desktop = apps.firstOrNull { it.first.equals("Desktop", true) }
+            ?: apps.firstOrNull { it.first.contains("desktop", true) }
+            ?: throw IllegalStateException("Sunshine's app list has no Desktop entry")
+        val riKey = ByteArray(16).also(rng::nextBytes)
+        val riKeyId = java.nio.ByteBuffer.wrap(ByteArray(4).also(rng::nextBytes)).int and 0x7fffffff
+        val params = mapOf(
+            "appid" to desktop.second.toString(),
+            "mode" to "${width}x${height}x${fps}",
+            "additionalStates" to "1", "sops" to "0",
+            "rikey" to riKey.hex(), "rikeyid" to riKeyId.toString(),
+            "localAudioPlayMode" to "0", "surroundAudioInfo" to "196610",
+            "remoteControllersBitmap" to "0", "gcmap" to "0", "gcpersist" to "0",
+            "corever" to "0"
+        )
+        val launchXml = authenticatedGet(host, httpsPort, "/launch", params, serverCert, id, timeout = 120000)
+        val sessionUrl = xml(launchXml, "sessionUrl0")
+        check(sessionUrl.startsWith("rtsp://", true)) { "Sunshine did not return a usable RTSP session URL" }
+        return JSONObject().put("ok", true).put("host", host).put("app", desktop.first)
+            .put("appid", desktop.second).put("sessionUrl", sessionUrl)
+            .put("rikey", riKey.hex()).put("rikeyid", riKeyId)
+            .put("width", width).put("height", height).put("fps", fps)
+            .put("bitrateMbps", bitrateMbps)
+    }
+
+    private fun authenticatedGet(host: String, port: Int, path: String, params: Map<String, String>,
+                                 server: X509Certificate, id: Identity, timeout: Int = 10000): String {
+        val store = KeyStore.getInstance(KeyStore.getDefaultType()).apply { load(null) }
+        store.setKeyEntry("novalink", id.pair.private, CharArray(0), arrayOf(id.cert))
+        val km = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply { init(store, CharArray(0)) }
+        val trust = object : X509TrustManager {
+            override fun getAcceptedIssuers() = arrayOf(server)
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+            override fun checkServerTrusted(chain: Array<out X509Certificate>, authType: String?) {
+                check(chain.any { MessageDigest.isEqual(it.encoded, server.encoded) }) { "Sunshine certificate changed after pairing" }
+            }
+        }
+        val tls = SSLContext.getInstance("TLS").apply { init(km.keyManagers, arrayOf<TrustManager>(trust), rng) }
+        val base = mapOf("uniqueid" to id.uniqueId, "uuid" to id.uuid) + params
+        val c = URL("https://${urlHost(host)}:$port$path?${query(base)}").openConnection() as HttpsURLConnection
+        c.sslSocketFactory = tls.socketFactory
+        c.connectTimeout = 6000; c.readTimeout = timeout; c.requestMethod = "GET"
+        c.setRequestProperty("User-Agent", "NovaLink/$APP_VERSION")
+        return try {
+            val status = c.responseCode
+            val body = (if (status in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText().take(65536) }.orEmpty()
+            check(status in 200..299) { "Sunshine HTTPS $status: ${xml(body, "status_message")}" }
+            val appStatus = Regex("<root[^>]*status_code=\"(\\d+)\"").find(body)?.groupValues?.get(1)?.toIntOrNull()
+            check(appStatus == null || appStatus == 200) { "Sunshine rejected the request: ${xml(body, "status_message")}" }
+            body
+        } finally { c.disconnect() }
+    }
+
     private fun identity(): Identity {
         val prefs = context.getSharedPreferences(PREFS, 0)
         val keyBytes = prefs.getString("client_key", null)?.let { Base64.decode(it, Base64.NO_WRAP) }
