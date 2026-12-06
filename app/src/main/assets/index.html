@@ -3,77 +3,79 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<meta name="theme-color" content="#080d1c">
-<title>NovaHub</title>
+<meta name="theme-color" content="#080b18">
+<title>NovaLink</title>
 <style>
-:root{--text:#f2f4ff;--muted:#a3aec9;--line:#c1ceff22;--blue:#4c83ff;--purple:#8057d8}
-*{box-sizing:border-box}
-html,body{width:100%;height:100%;margin:0;overflow:hidden}
-body{background:radial-gradient(ellipse at 70% -15%,#24376a 0,transparent 42%),radial-gradient(ellipse at 0 70%,#261c4a 0,transparent 38%),#080d1c;color:var(--text);font:15px/1.45 Inter,system-ui,sans-serif}
-button{font:inherit;color:inherit;border:0;cursor:pointer}
-#app{height:100dvh;width:100vw;position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:5vh 6vw}
-.brand{position:absolute;top:5.5%;left:6%;display:flex;align-items:center;gap:11px;font-size:clamp(18px,2vw,24px);font-weight:750;letter-spacing:-.5px}
-.brandmark{width:34px;height:34px;border-radius:11px;background:linear-gradient(140deg,#5b9aff,#8354d7);display:grid;place-items:center;font-weight:900;box-shadow:0 5px 24px #4c83ff55}
-.brand span{color:#a99aff}
-.home-title{position:absolute;top:15%;left:6%;font-size:clamp(17px,2vw,23px);font-weight:550;color:#dce4ff}
-.home-tiles{width:min(100%,1050px);display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:clamp(14px,2.3vw,28px);align-items:center;justify-items:center}
-.tile{width:min(100%,clamp(135px,19vw,220px));aspect-ratio:1;border-radius:clamp(22px,3vw,34px);border:1px solid #c1ceff20;background:linear-gradient(145deg,#1a2b4ddd,#171c36e8);box-shadow:0 16px 48px #02071355,inset 0 1px #ffffff0c;display:flex;flex-direction:column;align-items:flex-start;justify-content:flex-end;padding:clamp(17px,2vw,25px);text-align:left;transition:transform .18s,border-color .18s,background .18s}
-.tile:hover,.tile:focus-visible{transform:translateY(-5px);border-color:#8e9fff66;background:linear-gradient(145deg,#243c68,#242044)}
-.tile-icon{width:clamp(43px,5vw,58px);height:clamp(43px,5vw,58px);border-radius:17px;background:linear-gradient(145deg,#3c72d9,#7851c5);display:grid;place-items:center;font-size:clamp(22px,2.6vw,30px);margin-bottom:auto;box-shadow:0 8px 24px #4c83ff28}
-.tile:nth-child(2) .tile-icon{background:linear-gradient(145deg,#1b9e9b,#3c72c8)}
-.tile:nth-child(3) .tile-icon{background:linear-gradient(145deg,#5268d8,#8756cb)}
-.tile:nth-child(4) .tile-icon{background:linear-gradient(145deg,#a34cae,#536cce)}
-.tile-name{font-size:clamp(15px,1.6vw,19px);font-weight:700;letter-spacing:-.3px}
-.tile-desc{font-size:clamp(10px,1vw,12px);color:#aab6d3;margin-top:5px}
-.corner-settings{position:absolute;right:4.5%;bottom:5%;width:48px;height:48px;border-radius:17px;border:1px solid var(--line);background:#182443dd;color:#d7dfff;font-size:21px;display:grid;place-items:center;box-shadow:0 8px 25px #02071366}
-.corner-settings:hover{background:#293c69}
-.workspace{width:min(850px,90vw);max-height:82vh;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center}
-.workspace-icon{width:66px;height:66px;border-radius:21px;background:linear-gradient(145deg,#3c72d9,#7851c5);display:grid;place-items:center;font-size:30px;margin-bottom:20px}
-.workspace h1{font-size:clamp(27px,4vw,42px);letter-spacing:-1.2px;margin:0 0 8px}
-.workspace p{color:var(--muted);margin:0;max-width:480px}
-.workspace .hint{margin-top:26px;font-size:13px;color:#8290b1}
-.back{position:absolute;top:5.5%;left:6%;background:#ffffff0b;border:1px solid var(--line);border-radius:14px;padding:10px 15px;color:#dce4ff}
-.settings-view{width:min(620px,86vw);text-align:left}
-.settings-view h1{font-size:clamp(27px,4vw,40px);margin:0 0 7px}
-.settings-view>p{color:var(--muted);margin:0 0 25px}
-.setting-row{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:17px 0;border-bottom:1px solid var(--line)}
-.setting-row:last-child{border:0}
-.setting-row small{display:block;color:var(--muted);margin-top:4px}
-.toggle{width:43px;height:25px;border-radius:30px;background:#31415f;padding:3px;flex-shrink:0}
-.toggle:after{content:"";display:block;width:19px;height:19px;border-radius:50%;background:#dce4ff;transition:.2s}
-.toggle.on{background:#586fe0}.toggle.on:after{transform:translateX(18px);background:white}
-@media(max-width:700px){.home-tiles{grid-template-columns:repeat(2,minmax(0,1fr));width:min(76vw,500px);gap:14px}.tile{width:min(100%,clamp(125px,29vw,180px))}.brand{top:4%;left:5%}.home-title{top:12%;left:5%}.corner-settings{right:4%;bottom:4%}}
-@media(max-height:520px) and (orientation:landscape){#app{padding-top:3vh;padding-bottom:3vh}.brand{top:4%;font-size:18px}.brandmark{width:29px;height:29px}.home-title{top:14%;font-size:16px}.home-tiles{width:min(100%,900px)}.tile{width:min(100%,clamp(120px,25vh,175px));padding:16px;border-radius:23px}.tile-icon{width:42px;height:42px;border-radius:13px;font-size:22px}.corner-settings{width:42px;height:42px;bottom:4%;right:4%}}
+:root{color-scheme:dark;--bg:#080b18;--panel:#111a30;--panel2:#172440;--line:#ffffff18;--text:#f4f5ff;--muted:#9ba9c8;--purple:#9565f5;--blue:#5598ff;--good:#58d6ad}
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden}body{font:15px/1.45 Inter,system-ui,sans-serif;color:var(--text);background:radial-gradient(ellipse at 76% -20%,#283e79 0,transparent 46%),radial-gradient(ellipse at 0 100%,#38235c 0,transparent 42%),var(--bg)}
+button,input,select{font:inherit}button{color:inherit;cursor:pointer}#app{height:100dvh;width:100vw;min-width:320px;display:flex;flex-direction:column;padding:clamp(16px,3.2vw,38px);gap:clamp(15px,2.4vh,25px);overflow:auto}
+header{display:flex;align-items:center;justify-content:space-between;gap:20px;flex-shrink:0}.brand{display:flex;align-items:center;gap:12px;font-weight:800;font-size:clamp(20px,2.2vw,27px);letter-spacing:-.8px}.mark{width:38px;height:38px;border-radius:13px;background:linear-gradient(145deg,#63a8ff,#8a55e8);display:grid;place-items:center;box-shadow:0 8px 28px #6557e855}.brand span{color:#a98aff}.eyebrow{font-size:11px;text-transform:uppercase;letter-spacing:1.7px;color:#a5b4d4;font-weight:750}.header-right{display:flex;align-items:center;gap:10px}.pill{border:1px solid var(--line);border-radius:30px;padding:8px 12px;color:#b9c7e3;font-size:12px;background:#ffffff08}
+main{width:min(1120px,100%);margin:0 auto;display:grid;grid-template-columns:minmax(0,1.25fr) minmax(280px,.75fr);gap:clamp(14px,2vw,24px);flex:1;min-height:0}
+.panel{border:1px solid var(--line);border-radius:22px;background:linear-gradient(145deg,#172440eF,#10182beF);box-shadow:0 16px 48px #02061255;padding:clamp(17px,2.2vw,25px);min-width:0}
+.left{display:flex;flex-direction:column;min-height:0}.section-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:15px}.section-head h1{font-size:clamp(21px,2.5vw,29px);letter-spacing:-.8px;margin:2px 0 0}.sub{color:var(--muted);font-size:13px;margin:5px 0 0}
+.btn{border:1px solid var(--line);border-radius:12px;padding:10px 14px;background:#ffffff0a;font-weight:650;font-size:13px}.btn:hover{background:#ffffff15}.primary{background:linear-gradient(110deg,#5d8df5,#8958df);border:0;box-shadow:0 8px 24px #6854d844}.primary:hover{filter:brightness(1.1)}
+.pc-list{overflow:auto;display:flex;flex-direction:column;gap:10px;min-height:110px}.pc{display:flex;align-items:center;gap:14px;border:1px solid var(--line);border-radius:16px;background:#ffffff06;padding:13px;text-align:left}.pc:hover,.pc.selected{border-color:#8c79ed88;background:#8a70ec12}.pc-icon{width:43px;height:43px;flex:0 0 43px;border-radius:13px;background:linear-gradient(145deg,#2f5795,#5d3f9a);display:grid;place-items:center;font-size:21px}.pc-info{flex:1;min-width:0}.pc-name{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.pc-host{color:var(--muted);font-size:12px;margin-top:2px}.status{font-size:11px;color:var(--good);white-space:nowrap}.empty{min-height:160px;display:grid;place-items:center;text-align:center;color:var(--muted);padding:20px}.empty-icon{font-size:30px;margin-bottom:8px}.empty b{display:block;color:#e8edff;margin-bottom:4px}.left-foot{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:auto;padding-top:16px}.scan-state{font-size:12px;color:var(--muted)}.scan-state:before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--good);margin-right:8px;box-shadow:0 0 10px #58d6ad88}
+.right{display:flex;flex-direction:column;gap:14px}.connect-card{background:linear-gradient(145deg,#382d70,#1a3158);border-radius:19px;padding:20px;border:1px solid #b5a0ff24}.connect-card h2{font-size:20px;margin:0 0 5px}.connect-card p{font-size:12px;color:#c5c8e8;margin:0 0 15px}.connect-card .btn{width:100%;padding:12px}.connect-card .btn:disabled{opacity:.42;cursor:not-allowed}
+.quick h3,.settings h3{font-size:14px;margin:0 0 14px}.control{margin:13px 0}.control-top{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:7px;font-size:12px;color:#dce4fa}.control-top output{color:#bdaaff;font-weight:700}.control select{width:100%;background:#0c1426;border:1px solid var(--line);color:var(--text);border-radius:10px;padding:9px}.range{width:100%;accent-color:#9872f6}.range-labels{display:flex;justify-content:space-between;color:#8493b2;font-size:10px;margin-top:2px}.tiny-note{font-size:11px;color:#8797b8;line-height:1.5}
+.settings-btn{position:fixed;right:clamp(14px,2vw,24px);bottom:clamp(14px,2vw,24px);width:46px;height:46px;border-radius:15px;border:1px solid #ffffff28;background:#172440ed;box-shadow:0 8px 24px #0007;font-size:20px;z-index:5}.view{display:none;position:fixed;inset:0;background:#080b18f7;z-index:4;padding:clamp(18px,4vw,42px);overflow:auto}.view.open{display:block}.view-inner{max-width:900px;margin:0 auto}.view-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:24px}.view-head h1{font-size:clamp(24px,3vw,34px);margin:0}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px}.setting-box{border:1px solid var(--line);border-radius:17px;background:var(--panel);padding:17px}.setting-box h3{margin:0 0 13px;font-size:14px}.setting-box .control{margin:12px 0}.wide{grid-column:1/-1}.modal-back{display:none;position:fixed;inset:0;background:#030612bb;z-index:8;place-items:center;padding:20px}.modal-back.open{display:grid}.modal{width:min(440px,100%);background:#182440;border:1px solid #ffffff24;border-radius:20px;padding:22px;box-shadow:0 25px 90px #000a}.modal h2{margin:0 0 6px}.modal p{color:var(--muted);font-size:13px;margin:0 0 18px}.field{display:block;margin:12px 0}.field span{display:block;color:#b9c7e3;font-size:12px;margin-bottom:6px}.field input{width:100%;background:#0c1426;color:white;border:1px solid var(--line);border-radius:10px;padding:11px;outline:none}.field input:focus{border-color:#9278ee}.modal-actions{display:flex;justify-content:flex-end;gap:9px;margin-top:18px}
+@media(max-width:760px){#app{padding:15px}main{grid-template-columns:1fr;overflow:auto}.left{min-height:310px}.right{display:grid;grid-template-columns:1fr 1fr}.connect-card{grid-column:1/-1}.settings-btn{bottom:12px;right:12px}.grid{grid-template-columns:1fr}.wide{grid-column:auto}}
+@media(max-height:560px) and (min-width:761px){#app{padding:14px 24px;gap:10px}main{gap:12px}.panel{padding:15px}.pc-list{min-height:75px}.pc{padding:8px}.pc-icon{width:35px;height:35px;flex-basis:35px}.right{gap:9px}.connect-card{padding:14px}.connect-card p{margin-bottom:8px}.control{margin:8px 0}}
 </style>
 </head>
 <body>
 <div id="app">
-<div class="brand" id="brand"><div class="brandmark">N</div><div>Nova<span>Hub</span></div></div>
-<div class="home-title" id="homeTitle">Your space.</div>
-<div class="home-tiles" id="homeTiles">
-<button class="tile" data-app="link"><span class="tile-icon">⌁</span><span class="tile-name">NovaLink</span><span class="tile-desc">VR streaming</span></button>
-<button class="tile" data-app="drop"><span class="tile-icon">⇄</span><span class="tile-name">NovaDrop</span><span class="tile-desc">File sharing</span></button>
-<button class="tile" data-app="clip"><span class="tile-icon">▤</span><span class="tile-name">NovaClipboard</span><span class="tile-desc">Your shared clipboard</span></button>
-<button class="tile" data-app="notes"><span class="tile-icon">✎</span><span class="tile-name">NovaNotes</span><span class="tile-desc">Quick notes</span></button>
+<header><div class="brand"><div class="mark">N</div><div>Nova<span>Link</span></div></div><div class="header-right"><span class="pill">META QUEST · WINDOWED</span><span class="pill" id="networkPill">LOCAL NETWORK</span></div></header>
+<main>
+<section class="panel left">
+<div class="section-head"><div><div class="eyebrow">YOUR PCs</div><h1>Connect to a computer</h1><p class="sub">Choose a discovered PC or add its address manually.</p></div><button class="btn" id="addPc">＋ Add PC</button></div>
+<div class="pc-list" id="pcList"><div class="empty"><div><div class="empty-icon">⌁</div><b>Looking for your PC</b>Make sure Sunshine is running on your Windows computer.</div></div></div>
+<div class="left-foot"><span class="scan-state" id="scanState">Ready to discover PCs</span><button class="btn" id="scanBtn">↻ Scan again</button></div>
+</section>
+<aside class="right">
+<section class="connect-card"><h2 id="connectTitle">Ready when you are.</h2><p id="connectDesc">Select your PC to prepare a connection.</p><button class="btn primary" id="connectBtn" disabled>Connect to PC</button></section>
+<section class="panel quick"><h3>Quick stream quality</h3>
+<div class="control"><div class="control-top"><label for="quickResolution">Resolution</label></div><select id="quickResolution" data-pref="resolution"><option>Auto</option><option>640 × 360</option><option>854 × 480</option><option>1280 × 720</option><option>1600 × 900</option><option>1920 × 1080</option><option>2560 × 1440</option><option>3200 × 1800</option><option>3840 × 2160</option><option>Native</option></select></div>
+<div class="control"><div class="control-top"><label for="quickFps">Frame rate</label><output id="quickFpsOut">90 FPS</output></div><input class="range" id="quickFps" data-pref="fps" type="range" min="0" max="9" step="1" value="6"><div class="range-labels"><span>30</span><span>120 FPS</span></div></div>
+<div class="control"><div class="control-top"><label for="quickBitrate">Bitrate</label><output id="quickBitrateOut">35 Mbps</output></div><input class="range" id="quickBitrate" data-pref="bitrate" type="range" min="1" max="200" step="1" value="35"><div class="range-labels"><span>1 Mbps</span><span>200 Mbps</span></div></div>
+</section>
+</aside>
+</main>
 </div>
-<div id="workspace" hidden></div>
-<button class="corner-settings" id="settingsButton" aria-label="Settings" title="Settings">⚙</button>
-</div>
+<button class="settings-btn" id="settingsBtn" aria-label="NovaLink settings">⚙</button>
+<section class="view" id="settingsView"><div class="view-inner"><div class="view-head"><div><div class="eyebrow">NOVALINK</div><h1>Streaming settings</h1></div><button class="btn" id="closeSettings">✕ Close</button></div>
+<div class="grid">
+<div class="setting-box"><h3>Video quality</h3>
+<div class="control"><div class="control-top"><label for="setResolution">Resolution</label></div><select id="setResolution" data-pref="resolution"><option>Auto</option><option>640 × 360</option><option>854 × 480</option><option>1280 × 720</option><option>1600 × 900</option><option>1920 × 1080</option><option>2560 × 1440</option><option>3200 × 1800</option><option>3840 × 2160</option><option>Native</option></select></div>
+<div class="control"><div class="control-top"><label for="setFps">Frame rate</label><output id="setFpsOut">90 FPS</output></div><input class="range" id="setFps" data-pref="fps" type="range" min="0" max="9" step="1" value="6"><div class="range-labels"><span>30</span><span>120 FPS</span></div></div>
+<div class="control"><div class="control-top"><label for="setBitrate">Bitrate</label><output id="setBitrateOut">35 Mbps</output></div><input class="range" id="setBitrate" data-pref="bitrate" type="range" min="1" max="200" value="35"><div class="range-labels"><span>1 Mbps</span><span>200 Mbps</span></div></div>
+<div class="control"><div class="control-top"><label for="codec">Video codec</label></div><select id="codec" data-pref="codec"><option>Automatic</option><option>H.264</option><option>HEVC</option><option>HEVC 10-bit</option><option>AV1</option></select></div></div>
+<div class="setting-box"><h3>Audio</h3><div class="control"><div class="control-top"><label>PC audio to Quest</label><span>Planned</span></div><div class="tiny-note">Audio routing will be enabled with the streaming backend.</div></div><div class="control"><div class="control-top"><label>Quest microphone to PC</label><span>Planned</span></div></div><div class="control"><div class="control-top"><label>Audio device selection</label><span>Planned</span></div></div></div>
+<div class="setting-box"><h3>Input</h3><div class="tiny-note">Quest controller pointer, hand tracking, virtual keyboard, and mouse/keyboard forwarding require the native streaming input backend. Meta's own window controls continue to handle app-panel movement and resizing.</div></div>
+<div class="setting-box"><h3>Network</h3><div class="tiny-note">Discovery uses your local network. For best results, connect the PC to the router by Ethernet and the Quest to 5 GHz or 6 GHz Wi-Fi. 2.4 GHz can work for testing but is more prone to congestion and latency.</div></div>
+<div class="setting-box wide"><h3>Meta Quest window</h3><div class="tiny-note">Move and resize this NovaLink panel using Horizon OS. Standard Android app windows cannot expose a supported app-controlled curvature setting, so there is no pretend curvature slider here. The desktop will fit the window while preserving its aspect ratio.</div></div>
+</div></div></section>
+<div class="modal-back" id="addModal"><div class="modal"><h2>Add a PC</h2><p>Enter the Windows PC running Sunshine on your local network.</p><label class="field"><span>PC name</span><input id="pcName" placeholder="My gaming PC"></label><label class="field"><span>IP address or hostname</span><input id="pcHost" placeholder="192.168.1.100" autocomplete="off"></label><label class="field"><span>Sunshine port</span><input id="pcPort" value="47989" inputmode="numeric"></label><div class="modal-actions"><button class="btn" id="cancelAdd">Cancel</button><button class="btn primary" id="savePc">Save PC</button></div></div></div>
 <script>
-const app=document.getElementById('app'),tiles=document.getElementById('homeTiles'),workspace=document.getElementById('workspace'),homeTitle=document.getElementById('homeTitle'),brand=document.getElementById('brand'),settingsButton=document.getElementById('settingsButton');
-const info={
-link:{name:'NovaLink',icon:'⌁',desc:'Bring your devices into your VR space.',hint:'Connect to a PC running Sunshine. Windowed and Immersed modes will be available here.'},
-drop:{name:'NovaDrop',icon:'⇄',desc:'Move files between your devices.',hint:'Choose files and send them to another connected device.'},
-clip:{name:'NovaClipboard',icon:'▤',desc:'Your copied text, available across devices.',hint:'Your synced clipboard will appear here.'},
-notes:{name:'NovaNotes',icon:'✎',desc:'A quiet place for your notes.',hint:'Your notes will live here.'}
-};
-let current='home',settingsOpen=false;
-function showHome(){current='home';settingsOpen=false;tiles.hidden=false;workspace.hidden=true;homeTitle.hidden=false;brand.hidden=false;settingsButton.hidden=false;settingsButton.setAttribute('aria-label','NovaHub settings')}
-function showApp(id){current=id;settingsOpen=false;const a=info[id];tiles.hidden=true;homeTitle.hidden=true;workspace.hidden=false;brand.hidden=true;workspace.className='workspace';workspace.innerHTML='<button class="back" id="backButton">← Home</button><div class="workspace-icon">'+a.icon+'</div><h1>'+a.name+'</h1><p>'+a.desc+'</p><div class="hint">'+a.hint+'</div>';document.getElementById('backButton').addEventListener('click',showHome);settingsButton.hidden=false;settingsButton.setAttribute('aria-label',a.name+' settings')}
-function showSettings(){settingsOpen=true;tiles.hidden=true;homeTitle.hidden=true;brand.hidden=true;workspace.hidden=false;workspace.className='settings-view';const title=current==='home'?'NovaHub settings':info[current].name+' settings';workspace.innerHTML='<button class="back" id="backButton">← '+(current==='home'?'Home':info[current].name)+'</button><h1>'+title+'</h1><p>Keep things simple. Make NovaHub yours.</p><div class="setting-row"><div><b>Notifications</b><small>Allow helpful app notifications.</small></div><button class="toggle on" aria-label="Toggle notifications"></button></div><div class="setting-row"><div><b>Appearance</b><small>Midnight · Blue and violet</small></div><span style="color:#a99aff">Default</span></div><div class="setting-row"><div><b>About NovaHub</b><small>Version 0.1.0 · Prototype</small></div></div>';document.getElementById('backButton').addEventListener('click',()=>current==='home'?showHome():showApp(current));workspace.querySelector('.toggle').addEventListener('click',e=>e.currentTarget.classList.toggle('on'));settingsButton.hidden=true}
-document.querySelectorAll('[data-app]').forEach(b=>b.addEventListener('click',()=>showApp(b.dataset.app)));
-settingsButton.addEventListener('click',showSettings);
-showHome();
+const $=id=>document.getElementById(id), fpsValues=[30,45,50,60,72,80,90,96,100,120];
+let hosts=[],selected=null,scanTimer=null;
+const defaults={resolution:"Auto",fps:6,bitrate:35,codec:"Automatic"};
+let prefs={...defaults};try{prefs={...prefs,...JSON.parse(localStorage.getItem("novalink-prefs")||"{}")}}catch(e){}
+let saved=[];try{saved=JSON.parse(localStorage.getItem("novalink-pcs")||"[]")}catch(e){}
+function savePrefs(){localStorage.setItem("novalink-prefs",JSON.stringify(prefs))}
+function applyPrefs(){document.querySelectorAll('[data-pref]').forEach(el=>{let v=prefs[el.dataset.pref];if(v!==undefined)el.value=v});syncLabels()}
+function syncLabels(){const fps=fpsValues[Number(prefs.fps)]||90;["quickFpsOut","setFpsOut"].forEach(id=>$(id).textContent=fps+" FPS");["quickBitrateOut","setBitrateOut"].forEach(id=>$(id).textContent=prefs.bitrate+" Mbps")}
+document.querySelectorAll('[data-pref]').forEach(el=>el.addEventListener("input",()=>{prefs[el.dataset.pref]=el.type==="range"?Number(el.value):el.value;savePrefs();applyPrefs()}));
+function allHosts(){const map=new Map();[...saved,...hosts].forEach(h=>map.set(h.id||h.host,h));return [...map.values()]}
+function renderHosts(){const list=$("pcList"),items=allHosts();if(selected&&!items.some(h=>(h.id||h.host)===selected))selected=null;if(!items.length){list.innerHTML='<div class="empty"><div><div class="empty-icon">⌁</div><b>No PCs found yet</b>Start Sunshine on your PC, then scan again or add it manually.</div></div>'}else{list.innerHTML="";items.forEach(h=>{const key=h.id||h.host,b=document.createElement("button");b.className="pc"+(selected===key?" selected":"");b.innerHTML='<span class="pc-icon">▣</span><span class="pc-info"><span class="pc-name"></span><span class="pc-host"></span></span><span class="status"></span>';b.querySelector(".pc-name").textContent=h.name||h.host;b.querySelector(".pc-host").textContent=h.host+":"+h.port;b.querySelector(".status").textContent=h.source==="discovered"?"FOUND":"SAVED";b.onclick=()=>{selected=key;renderHosts()};list.appendChild(b)})}
+$("connectBtn").disabled=!selected;$("connectTitle").textContent=selected?"PC selected":"Ready when you are.";const h=items.find(x=>(x.id||x.host)===selected);$("connectDesc").textContent=h?h.name+" · "+h.host:"Select your PC to prepare a connection."}
+window.novaLinkOnHosts=arr=>{hosts=Array.isArray(arr)?arr:[];renderHosts()};
+window.novaLinkDiscoveryState=state=>{$("scanState").textContent=state==="scanning"?"Searching for Sunshine PCs…":state==="error"?"Discovery unavailable — add your PC manually":"Discovery ready";$("networkPill").textContent=state==="scanning"?"SCANNING NETWORK":"LOCAL NETWORK"};
+function scan(){if(window.NovaLinkNative){window.NovaLinkNative.startDiscovery()}else{$("scanState").textContent="Native discovery is available in the Quest app";} }
+$("scanBtn").onclick=scan;
+$("addPc").onclick=()=>$("addModal").classList.add("open");$("cancelAdd").onclick=()=>$("addModal").classList.remove("open");
+$("savePc").onclick=()=>{const name=$("pcName").value.trim(),host=$("pcHost").value.trim(),port=Number($("pcPort").value);if(!host||!Number.isInteger(port)||port<1||port>65535){$("pcHost").focus();return}const item={id:"manual:"+host+":"+port,name:name||host,host,port,source:"manual"};saved=saved.filter(x=>x.id!==item.id);saved.push(item);localStorage.setItem("novalink-pcs",JSON.stringify(saved));if(window.NovaLinkNative)window.NovaLinkNative.addManualHost(item.name,host,port);selected=item.id;$("addModal").classList.remove("open");$("pcName").value="";$("pcHost").value="";renderHosts()};
+$("settingsBtn").onclick=()=>$("settingsView").classList.add("open");$("closeSettings").onclick=()=>$("settingsView").classList.remove("open");
+$("connectBtn").onclick=()=>{if(!selected)return;const h=allHosts().find(x=>(x.id||x.host)===selected);$("connectTitle").textContent="Streaming backend not installed";$("connectDesc").textContent="NovaLink can discover and save this PC, but Sunshine pairing and the video stream are not implemented in this build yet.";};
+applyPrefs();renderHosts();scan();
 </script>
-</body>
-</html>
+</body></html>
