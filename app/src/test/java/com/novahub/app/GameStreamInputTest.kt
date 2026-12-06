@@ -26,6 +26,13 @@ class GameStreamInputTest {
         assertEquals(10,GameStreamInput.verticalScroll(120)[4].toInt() and 255)
         assertEquals(0x55,GameStreamInput.horizontalScroll(120)[7].toInt() and 255)
     }
+    @Test fun windowsFunctionKeysMapAcrossTheFullRange() {
+        assertEquals(0x70, GameStreamInput.windowsVirtualKey(131))
+        assertEquals(0x7B, GameStreamInput.windowsVirtualKey(142))
+        assertEquals(GameStreamInput.A, GameStreamInput.androidButtonFlag(96))
+        assertEquals(GameStreamInput.RIGHT_BUMPER, GameStreamInput.androidButtonFlag(103))
+    }
+
     @Test fun axisDeadzoneAndInversionWork() {
         assertEquals(0,GameStreamInput.axisToShort(0f).toInt())
         assertEquals(-32766,GameStreamInput.axisToShort(1f,true).toInt())
