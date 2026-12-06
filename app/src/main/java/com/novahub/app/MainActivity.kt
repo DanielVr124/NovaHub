@@ -226,7 +226,8 @@ class MainActivity : Activity() {
                                     .put("id", "sunshine:$host")
                                     .put("name", probe.optString("hostname").ifBlank { host })
                                     .put("host", host)
-                                    .put("port", 47989)
+                                    .put("port", probe.optInt("httpPort", 47989))
+                                    .put("httpsPort", probe.optInt("httpsPort", 47984))
                                     .put("source", "discovered")
                                 discovered[item.getString("id")] = item
                                 sendHosts()
