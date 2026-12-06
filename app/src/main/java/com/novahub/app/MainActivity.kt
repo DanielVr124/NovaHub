@@ -153,7 +153,8 @@ class MainActivity : Activity() {
                                         info.serviceName.removeSuffix("._nvstream._tcp")
                                     })
                                     .put("host", host)
-                                    .put("port", 47989)
+                                    .put("port", probe.optInt("httpPort", 47989))
+                                    .put("httpsPort", probe.optInt("httpsPort", 47984))
                                     .put("source", "discovered")
                                 discovered[item.getString("id")] = item
                                 sendHosts()
