@@ -184,7 +184,7 @@ class MainActivity : Activity() {
                 )
             }
             networkExecutor.execute {
-                val result = try { pairing.pair(cleanHost, port, 47984, pin) }
+                val result = try { pairing.pair(cleanHost, port, (port - 5).coerceAtLeast(1), pin) }
                 catch (e: Exception) {
                     JSONObject().put("ok", false).put("host", cleanHost)
                         .put("message", e.message ?: "Sunshine pairing failed")
@@ -255,13 +255,13 @@ class MainActivity : Activity() {
             }
         }
 
-        @JavascriptInterface fun startDesktop(host: String, width: Int, height: Int, fps: Int, bitrate: Int) {
+        @JavascriptInterface fun startDesktop(host: String, httpPort: Int, width: Int, height: Int, fps: Int, bitrate: Int) {
             val cleanHost = host.trim()
             if (cleanHost.isBlank() || cleanHost.length > 253) return
             networkExecutor.execute {
                 val result = try {
                     NovaStreamPairing(this@MainActivity).launchDesktop(
-                        cleanHost, 47984, width.coerceIn(640, 3840), height.coerceIn(360, 2160),
+                        cleanHost, (httpPort - 5).coerceAtLeast(1), width.coerceIn(640, 3840), height.coerceIn(360, 2160),
                         fps.coerceIn(30, 120), bitrate.coerceIn(1, 200)
                     )
                 } catch (e: Exception) {
