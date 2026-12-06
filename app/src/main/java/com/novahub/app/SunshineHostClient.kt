@@ -14,10 +14,12 @@ object SunshineHostClient {
         require(cleanHost.isNotBlank() && cleanHost.length <= 253)
         require(httpPort in 1..65535)
 
-        val ports = linkedSetOf(httpPort, 47989, 47984)
+        // Sunshine HTTPS is five ports below its configured HTTP base port.
+        val basePorts = linkedSetOf(httpPort, 47989)
         var lastError = "Sunshine could not be reached"
-        for (port in ports) {
-            for (scheme in if (port == 47984) listOf("https") else listOf("http", "https")) {
+        for (basePort in basePorts) {
+            for ((scheme, port) in listOf("http" to basePort, "https" to (basePort - 5))) {
+                if (port !in 1..65535) continue
                 var connection: HttpURLConnection? = null
                 try {
                     connection = URL("$scheme://$cleanHost:$port/serverinfo").openConnection() as HttpURLConnection
