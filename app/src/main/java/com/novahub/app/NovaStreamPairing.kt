@@ -159,8 +159,15 @@ class NovaStreamPairing(private val context: Context) {
         } catch (e: Exception) {
             throw IllegalStateException("Sunshine did not complete the desktop-launch request: ${e.message ?: e.javaClass.simpleName}", e)
         }
-        val sessionUrl = xml(launchXml, "sessionUrl0")
-        check(sessionUrl.startsWith("rtsp://", true)) { "Sunshine did not return a usable RTSP session URL" }
+        val sessionUrl = xml(launchXml, "sessionUrl0").trim()
+        // Sunshine may return plain or encrypted RTSP URLs. Moonlight accepts
+        // both; NovaStreamRtspClient normalizes rtspenc:// for the RTSP socket.
+        val sessionUri = try { java.net.URI(sessionUrl) } catch (_: Exception) { null }
+        check(
+            sessionUri != null &&
+                (sessionUri.scheme.equals("rtsp", true) || sessionUri.scheme.equals("rtspenc", true)) &&
+                !sessionUri.host.isNullOrBlank()
+        ) { "Sunshine did not return a usable RTSP session URL (sessionUrl0 was ${sessionUrl.ifBlank { "<empty>" }})" }
         return JSONObject().put("ok", true).put("host", host).put("app", desktop.first)
             .put("appid", desktop.second).put("sessionUrl", sessionUrl)
             .put("rikey", riKey.hex()).put("rikeyid", riKeyId)
