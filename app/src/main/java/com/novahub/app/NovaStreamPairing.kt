@@ -209,7 +209,7 @@ class NovaStreamPairing(private val context: Context) {
         }
         // Preserve the original working order: launch first, then fetch server metadata.
         onProgress("Preparing Moonlight session details…")
-        val serverInfo = get(host, httpPort, "/serverinfo", mapOf("uniqueid" to id.uniqueId))
+        val serverInfo = get(host, httpsPort + 5, "/serverinfo", mapOf("uniqueid" to id.uniqueId))
         val serverAppVersion = xml(serverInfo, "appversion")
         check(serverAppVersion.isNotBlank()) { "Sunshine did not report its GameStream app version" }
         val serverGfeVersion = xml(serverInfo, "GfeVersion")
