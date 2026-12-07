@@ -170,6 +170,29 @@ class NovaStreamPairing(private val context: Context) {
         val desktop = apps.firstOrNull { it.first.equals("Desktop", true) }
             ?: apps.firstOrNull { it.first.contains("desktop", true) }
             ?: throw IllegalStateException("Sunshine's app list has no Desktop entry")
+        // Moonlight's native core needs the host metadata from /serverinfo
+        // in addition to the RTSP session URL returned by /launch.
+        onProgress("Fetching authenticated Sunshine server details…")
+        // Match Moonlight's NvHTTP.getServerInfo(): once paired, query serverinfo
+        // over HTTPS with the pinned Sunshine certificate and NovaLink client cert.
+        // Fall back to HTTP only when the pinned certificate no longer matches,
+        // which is the signal Moonlight uses to allow re-pairing.
+        val serverInfo = try {
+            authenticatedGet(host, httpsPort, "/serverinfo", emptyMap(), serverCert, id, timeout = 15000)
+        } catch (e: javax.net.ssl.SSLHandshakeException) {
+            val certificateMismatch = e.cause is java.security.cert.CertificateException ||
+                e.cause?.cause is java.security.cert.CertificateException
+            if (!certificateMismatch) throw e
+            onProgress("Sunshine certificate changed; checking server details over HTTP…")
+            get(host, httpPort, "/serverinfo", emptyMap())
+        }
+        val serverAppVersion = xml(serverInfo, "appversion")
+        check(serverAppVersion.isNotBlank()) { "Sunshine did not report its GameStream app version" }
+        val serverGfeVersion = xml(serverInfo, "GfeVersion")
+        val codecText = xml(serverInfo, "ServerCodecModeSupport")
+        val codecSupport = codecText.toIntOrNull()
+            ?: codecText.removePrefix("0x").toLongOrNull(16)?.toInt()
+            ?: 0x00000101
         val riKey = ByteArray(16).also(rng::nextBytes)
         val riKeyId = java.nio.ByteBuffer.wrap(ByteArray(4).also(rng::nextBytes)).int and 0x7fffffff
         val params = mapOf(
@@ -206,29 +229,6 @@ class NovaStreamPairing(private val context: Context) {
                 "${if (launchMessage.isNotBlank()) ", message=$launchMessage" else ""}; " +
                 "sessionUrl0 was ${sessionUrl.ifBlank { "<empty>" }})"
         }
-        // Moonlight's native core needs the host metadata from /serverinfo
-        // in addition to the RTSP session URL returned by /launch.
-        onProgress("Fetching authenticated Sunshine server details…")
-        // Match Moonlight's NvHTTP.getServerInfo(): once paired, query serverinfo
-        // over HTTPS with the pinned Sunshine certificate and NovaLink client cert.
-        // Fall back to HTTP only when the pinned certificate no longer matches,
-        // which is the signal Moonlight uses to allow re-pairing.
-        val serverInfo = try {
-            authenticatedGet(host, httpsPort, "/serverinfo", emptyMap(), serverCert, id, timeout = 15000)
-        } catch (e: javax.net.ssl.SSLHandshakeException) {
-            val certificateMismatch = e.cause is java.security.cert.CertificateException ||
-                e.cause?.cause is java.security.cert.CertificateException
-            if (!certificateMismatch) throw e
-            onProgress("Sunshine certificate changed; checking server details over HTTP…")
-            get(host, httpPort, "/serverinfo", emptyMap())
-        }
-        val serverAppVersion = xml(serverInfo, "appversion")
-        check(serverAppVersion.isNotBlank()) { "Sunshine did not report its GameStream app version" }
-        val serverGfeVersion = xml(serverInfo, "GfeVersion")
-        val codecText = xml(serverInfo, "ServerCodecModeSupport")
-        val codecSupport = codecText.toIntOrNull()
-            ?: codecText.removePrefix("0x").toLongOrNull(16)?.toInt()
-            ?: 0x00000101
         return JSONObject().put("ok", true).put("host", host).put("app", desktop.first)
             .put("appid", desktop.second).put("sessionUrl", sessionUrl)
             .put("rikey", riKey.hex()).put("rikeyid", riKeyId)
