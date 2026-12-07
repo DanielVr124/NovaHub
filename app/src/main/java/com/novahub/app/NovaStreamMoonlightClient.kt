@@ -40,8 +40,14 @@ internal class NovaStreamMoonlightClient(
     @Volatile private var videoCodec: MediaCodec? = null
     @Volatile private var audioCodec: MediaCodec? = null
     @Volatile private var audioTrack: AudioTrack? = null
-    @Volatile private var decodedFrames = 0L
+    private val spsBuffers = ArrayList<ByteArray>()
+    private val ppsBuffers = ArrayList<ByteArray>()
+    @Volatile private var lastVideoFrameNumber = -1
+    @Volatile private var csdSubmitted = false
+    @Volatile private var videoOutputFrames = 0L
     @Volatile private var decodedBytes = 0L
+    @Volatile private var firstVideoDataReported = false
+    @Volatile private var firstVideoOutputReported = false
 
     fun start() {
         check(running.compareAndSet(false, true)) { "Moonlight stream is already running" }
@@ -100,6 +106,14 @@ internal class NovaStreamMoonlightClient(
     fun onVideoSetup(videoFormat: Int, streamWidth: Int, streamHeight: Int, redrawRate: Int, flags: Int): Int {
         return try {
             releaseVideo()
+            spsBuffers.clear()
+            ppsBuffers.clear()
+            lastVideoFrameNumber = -1
+            csdSubmitted = false
+            videoOutputFrames = 0
+            decodedBytes = 0
+            firstVideoDataReported = false
+            firstVideoOutputReported = false
             val mime = when {
                 (videoFormat and 0x000f) != 0 -> "video/avc"
                 (videoFormat and 0x0f00) != 0 -> "video/hevc"
@@ -109,12 +123,13 @@ internal class NovaStreamMoonlightClient(
             val codec = MediaCodec.createDecoderByType(mime)
             val format = MediaFormat.createVideoFormat(mime, streamWidth, streamHeight).apply {
                 setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, (streamWidth * streamHeight).coerceAtMost(16 * 1024 * 1024))
+                setInteger(MediaFormat.KEY_FRAME_RATE, redrawRate.coerceAtLeast(1))
             }
             codec.configure(format, surface, null, 0)
             codec.start()
             videoCodec = codec
-            onStatus("Moonlight negotiated " + mime.substringAfterLast('/').uppercase() +
-                " " + streamWidth + "×" + streamHeight + " @ " + redrawRate + " FPS")
+            onStatus("Video decoder ready: " + codec.name + " · " + mime.substringAfterLast('/').uppercase() +
+                " " + streamWidth + "×" + streamHeight + " @ " + redrawRate + " FPS; waiting for video data")
             DR_OK
         } catch (e: Exception) {
             onStatus("Stream error: video decoder setup failed — " + (e.message ?: e.javaClass.simpleName))
@@ -122,32 +137,97 @@ internal class NovaStreamMoonlightClient(
         }
     }
 
-    fun onVideoStart() { }
-    fun onVideoStop() {
-        try { videoCodec?.flush() } catch (_: Exception) { }
+    fun onVideoStart() {
+        onStatus("Video pipeline started; waiting for Sunshine frames…")
     }
+
+    fun onVideoStop() {
+        try { videoCodec?.flush(); csdSubmitted = false } catch (_: Exception) { }
+    }
+
     fun onVideoCleanup() { releaseVideo() }
 
-    fun onVideoFrame(data: ByteArray, frameNumber: Int, frameType: Int): Int {
+    // Preserve Moonlight's per-buffer types: SPS/PPS are codec configuration,
+    // not picture data, and must be submitted with BUFFER_FLAG_CODEC_CONFIG.
+    fun onVideoFrame(
+        data: ByteArray,
+        bufferLengths: IntArray,
+        bufferTypes: IntArray,
+        frameNumber: Int,
+        frameType: Int,
+        presentationTimeUs: Long
+    ): Int {
         val codec = videoCodec ?: return DR_NEED_IDR
+        if (bufferLengths.size != bufferTypes.size) return DR_NEED_IDR
+        var totalLength = 0L
+        for (length in bufferLengths) {
+            if (length <= 0) return DR_NEED_IDR
+            totalLength += length.toLong()
+        }
+        if (totalLength != data.size.toLong()) return DR_NEED_IDR
+
         return try {
-            val inputIndex = codec.dequeueInputBuffer(0)
+            if (frameType == 1 && frameNumber != lastVideoFrameNumber) {
+                spsBuffers.clear()
+                ppsBuffers.clear()
+            }
+            lastVideoFrameNumber = frameNumber
+            var offset = 0
+            val pictureParts = ArrayList<ByteArray>()
+            for (i in bufferLengths.indices) {
+                val length = bufferLengths[i]
+                val part = data.copyOfRange(offset, offset + length)
+                offset += length
+                when (bufferTypes[i]) {
+                    1 -> spsBuffers.add(part)
+                    2 -> ppsBuffers.add(part)
+                    3 -> { /* VPS is not expected for the negotiated H.264 stream. */ }
+                    else -> pictureParts.add(part)
+                }
+            }
+            if (pictureParts.isEmpty()) return DR_OK
+            if (!firstVideoDataReported) {
+                firstVideoDataReported = true
+                onStatus("Sunshine video data received; preparing the first decoded frame…")
+            }
+
+            if (!csdSubmitted && (spsBuffers.isNotEmpty() || ppsBuffers.isNotEmpty())) {
+                val configSize = spsBuffers.sumOf { it.size } + ppsBuffers.sumOf { it.size }
+                val configIndex = codec.dequeueInputBuffer(10_000)
+                if (configIndex < 0) return DR_NEED_IDR
+                val configInput = codec.getInputBuffer(configIndex) ?: return DR_NEED_IDR
+                if (configSize > configInput.capacity()) {
+                    codec.queueInputBuffer(configIndex, 0, 0, 0, 0)
+                    onStatus("Stream error: H.264 codec configuration exceeds decoder input buffer")
+                    return DR_NEED_IDR
+                }
+                configInput.clear()
+                spsBuffers.forEach { configInput.put(it) }
+                ppsBuffers.forEach { configInput.put(it) }
+                codec.queueInputBuffer(configIndex, 0, configSize, 0, MediaCodec.BUFFER_FLAG_CODEC_CONFIG)
+                csdSubmitted = true
+                onStatus("H.264 SPS/PPS configured; submitting video frames…")
+            }
+
+            val pictureSize = pictureParts.sumOf { it.size }
+            val inputIndex = codec.dequeueInputBuffer(10_000)
             if (inputIndex < 0) return DR_NEED_IDR
             val input = codec.getInputBuffer(inputIndex) ?: return DR_NEED_IDR
             input.clear()
-            if (data.size > input.remaining()) {
+            if (pictureSize > input.remaining()) {
                 codec.queueInputBuffer(inputIndex, 0, 0, 0, 0)
+                onStatus("Stream error: video frame exceeds decoder input buffer")
                 return DR_NEED_IDR
             }
-            input.put(data)
-            val pts = frameNumber.toLong().coerceAtLeast(0L) * 1_000_000L / fps.coerceAtLeast(1)
-            codec.queueInputBuffer(inputIndex, 0, data.size, pts, 0)
+            pictureParts.forEach { input.put(it) }
+            val pts = if (presentationTimeUs > 0L) presentationTimeUs
+                else frameNumber.toLong().coerceAtLeast(0L) * 1_000_000L / fps.coerceAtLeast(1)
+            codec.queueInputBuffer(inputIndex, 0, pictureSize, pts, 0)
+            decodedBytes += pictureSize
             drainVideo(codec)
-            decodedFrames++
-            decodedBytes += data.size
-            if (decodedFrames % 30L == 0L) onStats(decodedFrames, decodedBytes)
             DR_OK
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            onStatus("Stream error: video decode submission failed — " + (e.message ?: e.javaClass.simpleName))
             DR_NEED_IDR
         }
     }
@@ -156,8 +236,21 @@ internal class NovaStreamMoonlightClient(
         val info = MediaCodec.BufferInfo()
         while (true) {
             val index = codec.dequeueOutputBuffer(info, 0)
-            if (index < 0) break
-            codec.releaseOutputBuffer(index, true)
+            when {
+                index >= 0 -> {
+                    codec.releaseOutputBuffer(index, true)
+                    videoOutputFrames++
+                    if (!firstVideoOutputReported) {
+                        firstVideoOutputReported = true
+                        onStatus("Video is decoding and rendering on the Quest display")
+                    }
+                    if (videoOutputFrames % 30L == 0L) onStats(videoOutputFrames, decodedBytes)
+                }
+                index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED ->
+                    onStatus("Video decoder output format: " + codec.outputFormat.toString())
+                index == MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED -> { }
+                else -> break
+            }
         }
     }
 
@@ -256,14 +349,16 @@ internal class NovaStreamMoonlightClient(
     }
 
     fun onConnectionStageStarting(stage: Int) {
-        onStatus("Moonlight: initializing stream (stage " + stage + ")…")
+        onStatus("Moonlight connection setup: stage " + stage + "…")
     }
-    fun onConnectionStageComplete(stage: Int) { }
+    fun onConnectionStageComplete(stage: Int) {
+        onStatus("Moonlight connection setup stage " + stage + " complete")
+    }
     fun onConnectionStageFailed(stage: Int, error: Int) {
         onStatus("Stream error: Moonlight setup failed at stage " + stage + " (code " + error + ")")
     }
     fun onConnectionStarted() {
-        onStatus("Moonlight connected — receiving desktop video")
+        onStatus("Sunshine connection established; waiting for video stream…")
     }
     fun onConnectionTerminated(error: Int) {
         if (running.get()) onStatus("Stream error: Sunshine ended the stream (code " + error + ")")

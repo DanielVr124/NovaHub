@@ -131,26 +131,47 @@ static int submitDecodeUnit(PDECODE_UNIT unit) {
     }
 
     std::vector<jbyte> bytes(static_cast<size_t>(unit->fullLength));
+    std::vector<jint> lengths;
+    std::vector<jint> types;
     size_t offset = 0;
-    for (PLENTRY entry = unit->bufferList; entry != nullptr && offset < bytes.size(); entry = entry->next) {
-        if (entry->length <= 0) continue;
-        const size_t count = std::min(static_cast<size_t>(entry->length), bytes.size() - offset);
+    for (PLENTRY entry = unit->bufferList; entry != nullptr; entry = entry->next) {
+        if (entry->length <= 0 || entry->data == nullptr) {
+            releaseEnv(attached);
+            return DR_NEED_IDR;
+        }
+        const size_t count = static_cast<size_t>(entry->length);
+        if (count > bytes.size() - offset) {
+            releaseEnv(attached);
+            return DR_NEED_IDR;
+        }
         std::memcpy(bytes.data() + offset, entry->data, count);
         offset += count;
+        lengths.push_back(static_cast<jint>(count));
+        types.push_back(static_cast<jint>(entry->bufferType));
     }
-    if (offset != bytes.size()) {
+    if (offset != bytes.size() || lengths.empty()) {
         releaseEnv(attached);
         return DR_NEED_IDR;
     }
 
     jbyteArray frame = env->NewByteArray(static_cast<jsize>(bytes.size()));
-    if (frame == nullptr) {
+    jintArray bufferLengths = env->NewIntArray(static_cast<jsize>(lengths.size()));
+    jintArray bufferTypes = env->NewIntArray(static_cast<jsize>(types.size()));
+    if (frame == nullptr || bufferLengths == nullptr || bufferTypes == nullptr) {
+        if (frame != nullptr) env->DeleteLocalRef(frame);
+        if (bufferLengths != nullptr) env->DeleteLocalRef(bufferLengths);
+        if (bufferTypes != nullptr) env->DeleteLocalRef(bufferTypes);
         releaseEnv(attached);
         return DR_NEED_IDR;
     }
     env->SetByteArrayRegion(frame, 0, static_cast<jsize>(bytes.size()), bytes.data());
-    jint result = env->CallIntMethod(g_callback, g_videoFrame, frame, unit->frameNumber, unit->frameType);
+    env->SetIntArrayRegion(bufferLengths, 0, static_cast<jsize>(lengths.size()), lengths.data());
+    env->SetIntArrayRegion(bufferTypes, 0, static_cast<jsize>(types.size()), types.data());
+    jint result = env->CallIntMethod(g_callback, g_videoFrame, frame, bufferLengths, bufferTypes,
+        unit->frameNumber, unit->frameType, static_cast<jlong>(unit->presentationTimeUs));
     env->DeleteLocalRef(frame);
+    env->DeleteLocalRef(bufferLengths);
+    env->DeleteLocalRef(bufferTypes);
     if (env->ExceptionCheck()) {
         env->ExceptionDescribe();
         env->ExceptionClear();
@@ -272,7 +293,7 @@ Java_com_novahub_app_NovaStreamMoonlight_nativeStartConnection(
         g_videoStart = env->GetMethodID(cls, "onVideoStart", "()V");
         g_videoStop = env->GetMethodID(cls, "onVideoStop", "()V");
         g_videoCleanup = env->GetMethodID(cls, "onVideoCleanup", "()V");
-        g_videoFrame = env->GetMethodID(cls, "onVideoFrame", "([BII)I");
+        g_videoFrame = env->GetMethodID(cls, "onVideoFrame", "([B[I[IIIJ)I");
         g_audioInit = env->GetMethodID(cls, "onAudioInit", "(IIIII[B)I");
         g_audioStart = env->GetMethodID(cls, "onAudioStart", "()V");
         g_audioStop = env->GetMethodID(cls, "onAudioStop", "()V");
