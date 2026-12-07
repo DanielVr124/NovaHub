@@ -202,7 +202,7 @@ class NovaStreamPairing(private val context: Context) {
             "rikey" to riKey.hex(), "rikeyid" to riKeyId.toString(),
             "localAudioPlayMode" to "0", "surroundAudioInfo" to "196610",
             "remoteControllersBitmap" to "0", "gcmap" to "0", "gcpersist" to "0",
-            "corever" to "0"
+            "corever" to "1"
         )
         onProgress("Requesting the desktop session from Sunshine…")
         val launchXml = try {
@@ -326,7 +326,7 @@ class NovaStreamPairing(private val context: Context) {
         urlBuilder.addQueryParameter("uniqueid", id.uniqueId)
             // GameStream UUID query values are 32 hexadecimal characters, not the
             // hyphenated 36-character representation returned by UUID.toString().
-            .addQueryParameter("uuid", java.util.UUID.randomUUID().toString().replace("-", "").uppercase())
+            .addQueryParameter("uuid", java.util.UUID.randomUUID().toString())
 
         val request = Request.Builder().url(urlBuilder.build()).get().build()
         val response: okhttp3.Response = requestClient.newCall(request).execute()
