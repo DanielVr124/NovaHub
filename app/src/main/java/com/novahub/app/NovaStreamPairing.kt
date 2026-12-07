@@ -33,6 +33,8 @@ class NovaStreamPairing(private val context: Context) {
         private const val PREFS = "novastream_pairing"
         private const val DEVICE = "roth"
         private const val APP_VERSION = "7.1.431.-1"
+        // Moonlight's baseline: H.264 plus the HEVC/AV1 capability bits it probes for.
+        private const val DEFAULT_CODEC_SUPPORT = 0x00000101
         private val rng = SecureRandom()
         init { if (Security.getProvider("BC") == null) Security.addProvider(BouncyCastleProvider()) }
     }
@@ -50,15 +52,11 @@ class NovaStreamPairing(private val context: Context) {
         val id = identity()
         // Query the server generation first: GameStream before Gen 7 uses SHA-1,
         // while Gen 7 and Sunshine use SHA-256 for the PIN-derived AES key.
-        val serverInfo = get(host, httpsPort + 5, "/serverinfo", mapOf("uniqueid" to id.uniqueId))
+        val serverInfo = get(host, httpPort, "/serverinfo", mapOf("uniqueid" to id.uniqueId))
         val serverAppVersion = xml(serverInfo, "appversion")
         val serverMajor = serverAppVersion.substringBefore(".").toIntOrNull()
             ?: throw IllegalStateException("Sunshine did not report a valid appversion")
-        val codecText = xml(serverInfo, "ServerCodecModeSupport")
-        val codecSupport = codecText.toIntOrNull()
-            ?: codecText.removePrefix("0x").toLongOrNull(16)?.toInt()
-            ?: 0x00000101
-        // Build-trigger touch: keep the metadata-cache fix intact while restarting CI.
+        val codecSupport = parseCodecSupport(xml(serverInfo, "ServerCodecModeSupport")) ?: DEFAULT_CODEC_SUPPORT
         // Cache the server metadata while pairing, before a desktop session is active.
         // Sunshine may not respond to /serverinfo while /launch is starting a session.
         context.getSharedPreferences(PREFS, 0).edit()
@@ -145,13 +143,20 @@ class NovaStreamPairing(private val context: Context) {
             ?: throw IllegalStateException("This PC has not been paired with NovaLink")
         val serverCert = CertificateFactory.getInstance("X.509")
             .generateCertificate(ByteArrayInputStream(certBytes)) as X509Certificate
+        // Nothing running means the session is already gone. Report success rather
+        // than surfacing an empty /cancel response as a Quit Session failure.
+        val beforeCancel = tryServerInfo(host, httpPort, httpsPort, serverCert, id)
+        if (currentGameId(beforeCancel) == 0) {
+            return JSONObject().put("ok", true).put("host", host)
+                .put("message", "No Sunshine session was running")
+        }
         val cancelXml = authenticatedGet(host, httpsPort, "/cancel", emptyMap(), serverCert, id, timeout = 30000)
         val cancelled = xml(cancelXml, "cancel").toIntOrNull() ?: 0
         check(cancelled != 0) {
             "Sunshine did not confirm the Moonlight Quit Session request: ${statusMessage(cancelXml).ifBlank { cancelXml.take(300) }}"
         }
-        val serverInfo = get(host, httpPort, "/serverinfo", mapOf("uniqueid" to id.uniqueId))
-        val currentGame = xml(serverInfo, "currentgame").toIntOrNull() ?: 0
+        val afterCancel = get(host, httpPort, "/serverinfo", mapOf("uniqueid" to id.uniqueId))
+        val currentGame = xml(afterCancel, "currentgame").toIntOrNull() ?: 0
         check(currentGame == 0) {
             "Sunshine accepted /cancel but still reports an active app session (currentgame=$currentGame)"
         }
@@ -195,11 +200,49 @@ class NovaStreamPairing(private val context: Context) {
             "corever" to "0"
         )
 
-        onProgress("Requesting the desktop session from Sunshine…")
-        val launchXml = try {
-            authenticatedGet(host, httpsPort, "/launch", params, serverCert, id, timeout = 30000)
+        // Sunshine refuses /launch with status 400 "An app is already running on this
+        // host" while any app is active, and only /resume can rejoin it. A session
+        // left behind by a dropped connection or a Quest sleep therefore blocks every
+        // later launch. Query the state first and mirror Moonlight's choice of verb.
+        // This runs before /launch because Sunshine may stop answering /serverinfo
+        // while it is creating the RTSP session.
+        onProgress("Checking Sunshine's session state…")
+        val preLaunchInfo = tryServerInfo(host, httpPort, httpsPort, serverCert, id)
+        val runningGame = currentGameId(preLaunchInfo)
+        val launchVerb = when {
+            runningGame == 0 -> "/launch"
+            runningGame == desktop.second -> "/resume"
+            else -> {
+                onProgress("Closing the previous Sunshine session…")
+                cancelActiveSession(host, httpsPort, serverCert, id)
+                "/launch"
+            }
+        }
+        onProgress(
+            if (launchVerb == "/resume") "Resuming the existing desktop session…"
+            else "Requesting the desktop session from Sunshine…"
+        )
+        // Moonlight leaves the read timeout open for launch/resume because Sunshine
+        // may take a while to create the session. Keep a long but finite timeout so a
+        // stuck host cannot block every later launch on the single launch executor.
+        fun requestSession(verb: String): String = try {
+            authenticatedGet(host, httpsPort, verb, params, serverCert, id, timeout = 120000)
         } catch (e: Exception) {
-            throw IllegalStateException("Sunshine did not complete the desktop-launch request: ${e.message ?: e.javaClass.simpleName}", e)
+            throw IllegalStateException(
+                "Sunshine did not complete the desktop-session request: ${e.message ?: e.javaClass.simpleName}", e
+            )
+        }
+
+        val launchXml = try {
+            requestSession(launchVerb)
+        } catch (e: IllegalStateException) {
+            // The state lookup was unavailable, or the app started between the two
+            // requests. Clear the stale session exactly once and retry the launch.
+            if (launchVerb == "/launch" && e.message.orEmpty().contains("already running", ignoreCase = true)) {
+                onProgress("Closing the previous Sunshine session…")
+                cancelActiveSession(host, httpsPort, serverCert, id)
+                requestSession("/launch")
+            } else throw e
         }
         val sessionUrl = xml(launchXml, "sessionUrl0").trim()
         // Sunshine may return plain or encrypted RTSP URLs. Moonlight accepts
@@ -220,13 +263,24 @@ class NovaStreamPairing(private val context: Context) {
                 "${if (launchMessage.isNotBlank()) ", message=$launchMessage" else ""}; " +
                 "sessionUrl0 was ${sessionUrl.ifBlank { "<empty>" }})"
         }
-        // Use metadata captured during pairing. Do not make another /serverinfo
-        // request after /launch: Sunshine can leave that legacy HTTP endpoint
-        // unresponsive while it is creating the RTSP session.
+        // Prefer metadata read moments ago, fall back to what pairing cached, then to
+        // Moonlight's defaults. A usable session must never be discarded because a
+        // supplementary detail was missing.
         onProgress("Preparing Moonlight session details…")
-        val serverAppVersion = prefs.getString("appversion:$host", null).orEmpty().ifBlank { APP_VERSION }
-        val serverGfeVersion = prefs.getString("gfeversion:$host", "").orEmpty()
-        val codecSupport = prefs.getInt("codecsupport:$host", 0x00000101)
+        val serverAppVersion = xml(preLaunchInfo, "appversion")
+            .ifBlank { prefs.getString("appversion:$host", null).orEmpty() }
+            .ifBlank { APP_VERSION }
+        val serverGfeVersion = xml(preLaunchInfo, "GfeVersion")
+            .ifBlank { prefs.getString("gfeversion:$host", "").orEmpty() }
+        val codecSupport = parseCodecSupport(xml(preLaunchInfo, "ServerCodecModeSupport"))
+            ?: prefs.getInt("codecsupport:$host", DEFAULT_CODEC_SUPPORT)
+        // Keep the pairing cache current so a later launch without serverinfo still
+        // reports the codec set this Sunshine actually advertises.
+        prefs.edit()
+            .putString("appversion:$host", serverAppVersion)
+            .putString("gfeversion:$host", serverGfeVersion)
+            .putInt("codecsupport:$host", codecSupport)
+            .apply()
         return JSONObject().put("ok", true).put("host", host).put("app", desktop.first)
             .put("appid", desktop.second).put("sessionUrl", sessionUrl)
             .put("rikey", riKey.hex()).put("rikeyid", riKeyId)
@@ -234,6 +288,47 @@ class NovaStreamPairing(private val context: Context) {
             .put("codecSupport", codecSupport)
             .put("width", width).put("height", height).put("fps", fps)
             .put("bitrateMbps", bitrateMbps)
+    }
+
+    /**
+     * Reads /serverinfo before a session starts, over HTTPS when possible and over
+     * Sunshine's plain-HTTP control port otherwise. Returns "" when neither answers,
+     * which callers treat as "state unknown" rather than as a failure.
+     */
+    private fun tryServerInfo(host: String, httpPort: Int, httpsPort: Int,
+                              server: X509Certificate, id: Identity): String {
+        try {
+            return authenticatedGet(host, httpsPort, "/serverinfo", emptyMap(), server, id, timeout = 5000)
+        } catch (_: Exception) { }
+        return try {
+            get(host, httpPort, "/serverinfo", mapOf("uniqueid" to id.uniqueId), timeout = 4000)
+        } catch (_: Exception) { "" }
+    }
+
+    /**
+     * Moonlight's rule: currentgame is only meaningful while the server is busy.
+     * GameStream servers keep reporting the last app id after a session ends.
+     */
+    private fun currentGameId(serverInfo: String): Int {
+        if (serverInfo.isBlank()) return 0
+        val state = xml(serverInfo, "state")
+        if (!state.endsWith("_SERVER_BUSY", ignoreCase = true)) return 0
+        return xml(serverInfo, "currentgame").toIntOrNull() ?: 0
+    }
+
+    /** Moonlight's Quit Session: the authenticated HTTPS /cancel endpoint. */
+    private fun cancelActiveSession(host: String, httpsPort: Int, server: X509Certificate, id: Identity) {
+        val cancelXml = authenticatedGet(host, httpsPort, "/cancel", emptyMap(), server, id, timeout = 30000)
+        check((xml(cancelXml, "cancel").toIntOrNull() ?: 0) != 0) {
+            "Sunshine could not close the previous session: ${statusMessage(cancelXml).ifBlank { cancelXml.take(240) }}"
+        }
+    }
+
+    /** ServerCodecModeSupport arrives as decimal or as a 0x-prefixed hex string. */
+    private fun parseCodecSupport(text: String): Int? {
+        if (text.isBlank()) return null
+        return text.toIntOrNull()
+            ?: text.removePrefix("0x").removePrefix("0X").toLongOrNull(16)?.toInt()
     }
 
     private fun clientKeyManager(id: Identity): X509KeyManager = object : X509KeyManager {
