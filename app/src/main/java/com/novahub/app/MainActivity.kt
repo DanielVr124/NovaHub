@@ -454,7 +454,7 @@ class MainActivity : Activity() {
                 val result = try {
                     NovaStreamPairing(this@MainActivity).launchDesktop(
                         cleanHost, httpsPort.coerceIn(1, 65535), width.coerceIn(640, 3840), height.coerceIn(360, 2160),
-                        fps.coerceIn(30, 120), bitrate.coerceIn(1, 200)
+                        fps.coerceIn(1, 120), bitrate.coerceIn(1, 200)
                     )
                 } catch (e: Exception) {
                     JSONObject().put("ok", false).put("host", cleanHost)
