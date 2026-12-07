@@ -394,6 +394,9 @@ Java_com_novahub_app_NovaStreamMoonlight_nativeStartConnection(
             // callback immediately. On success, callbacks must remain registered
             // for the lifetime of the stream.
             if (result != 0) {
+                // Serialize failure notification and callback release with stop(),
+                // which may have been requested while LiStartConnection() was pending.
+                std::lock_guard<std::mutex> lock(g_connectionMutex);
                 bool attached;
                 JNIEnv* callbackEnv = getEnv(&attached);
                 if (callbackEnv != nullptr) {
@@ -401,7 +404,7 @@ Java_com_novahub_app_NovaStreamMoonlight_nativeStartConnection(
                         callbackEnv->CallVoidMethod(g_callback, g_nativeEnded, result);
                         if (callbackEnv->ExceptionCheck()) { callbackEnv->ExceptionDescribe(); callbackEnv->ExceptionClear(); }
                     }
-                    clearCallback(callbackEnv);
+                    if (g_callback != nullptr) clearCallback(callbackEnv);
                 }
                 releaseEnv(attached);
             }
