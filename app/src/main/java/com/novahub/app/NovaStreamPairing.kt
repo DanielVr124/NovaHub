@@ -124,7 +124,7 @@ class NovaStreamPairing(private val context: Context) {
      * Mirrors Moonlight's Quit Session action: stop the GameStream app on Sunshine
      * using the authenticated HTTPS /cancel endpoint, then verify currentgame is 0.
      */
-    fun quitDesktop(hostValue: String, httpsPort: Int): JSONObject {
+    fun quitDesktop(hostValue: String, httpPort: Int, httpsPort: Int): JSONObject {
         val host = hostValue.trim().removePrefix("[").removeSuffix("]")
         val id = identity()
         val prefs = context.getSharedPreferences(PREFS, 0)
@@ -137,7 +137,7 @@ class NovaStreamPairing(private val context: Context) {
         check(cancelled != 0) {
             "Sunshine did not confirm the Moonlight Quit Session request: ${statusMessage(cancelXml).ifBlank { cancelXml.take(300) }}"
         }
-        val serverInfo = get(host, httpsPort + 5, "/serverinfo", mapOf("uniqueid" to id.uniqueId))
+        val serverInfo = get(host, httpPort, "/serverinfo", mapOf("uniqueid" to id.uniqueId))
         val currentGame = xml(serverInfo, "currentgame").toIntOrNull() ?: 0
         check(currentGame == 0) {
             "Sunshine accepted /cancel but still reports an active app session (currentgame=$currentGame)"
@@ -146,7 +146,7 @@ class NovaStreamPairing(private val context: Context) {
             .put("message", "Moonlight session terminated by Sunshine")
     }
 
-    fun launchDesktop(hostValue: String, httpsPort: Int, width: Int, height: Int, fps: Int, bitrateMbps: Int, onProgress: (String) -> Unit = {}): JSONObject {
+    fun launchDesktop(hostValue: String, httpPort: Int, httpsPort: Int, width: Int, height: Int, fps: Int, bitrateMbps: Int, onProgress: (String) -> Unit = {}): JSONObject {
         val host = hostValue.trim().removePrefix("[").removeSuffix("]")
         val id = identity()
         val prefs = context.getSharedPreferences(PREFS, 0)
@@ -209,7 +209,7 @@ class NovaStreamPairing(private val context: Context) {
         // Moonlight's native core needs the host metadata from /serverinfo
         // in addition to the RTSP session URL returned by /launch.
         onProgress("Preparing Moonlight session details…")
-        val serverInfo = get(host, httpsPort + 5, "/serverinfo", mapOf("uniqueid" to id.uniqueId))
+        val serverInfo = get(host, httpPort, "/serverinfo", mapOf("uniqueid" to id.uniqueId))
         val serverAppVersion = xml(serverInfo, "appversion")
         check(serverAppVersion.isNotBlank()) { "Sunshine did not report its GameStream app version" }
         val serverGfeVersion = xml(serverInfo, "GfeVersion")
