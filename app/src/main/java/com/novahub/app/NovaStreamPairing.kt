@@ -204,11 +204,35 @@ class NovaStreamPairing(private val context: Context) {
             "remoteControllersBitmap" to "0", "gcmap" to "0", "gcpersist" to "0",
             "corever" to "1"
         )
-        onProgress("Requesting the desktop session from Sunshine…")
+
+        // Follow Moonlight's session-selection logic. Sunshine expects /resume
+        // when this same app already owns the active session; /launch is only
+        // correct when no session is running. If another app is active, quit it
+        // first just as Moonlight does before launching the requested desktop.
+        val serverState = xml(serverInfo, "state")
+        val currentGame = if (serverState.endsWith("_SERVER_BUSY", ignoreCase = true)) {
+            xml(serverInfo, "currentgame").toIntOrNull() ?: 0
+        } else 0
+        val launchPath = when {
+            currentGame == desktop.second -> "/resume"
+            currentGame == 0 -> "/launch"
+            else -> {
+                onProgress("Closing the previous Sunshine session…")
+                val cancelXml = authenticatedGet(host, httpsPort, "/cancel", emptyMap(), serverCert, id, timeout = 0)
+                val cancelled = xml(cancelXml, "cancel").toIntOrNull() ?: 0
+                check(cancelled != 0) {
+                    "Sunshine could not close the previous session: ${statusMessage(cancelXml).ifBlank { cancelXml.take(240) }}"
+                }
+                "/launch"
+            }
+        }
+        onProgress(if (launchPath == "/resume") "Resuming the existing desktop session…" else "Requesting the desktop session from Sunshine…")
         val launchXml = try {
-            authenticatedGet(host, httpsPort, "/launch", params, serverCert, id, timeout = 120000)
+            // Moonlight deliberately disables the read timeout for launch/resume:
+            // Sunshine may take an extended time to create or resume a session.
+            authenticatedGet(host, httpsPort, launchPath, params, serverCert, id, timeout = 0)
         } catch (e: Exception) {
-            throw IllegalStateException("Sunshine did not complete the desktop-launch request: ${e.message ?: e.javaClass.simpleName}", e)
+            throw IllegalStateException("Sunshine did not complete the desktop-session request: ${e.message ?: e.javaClass.simpleName}", e)
         }
         val sessionUrl = xml(launchXml, "sessionUrl0").trim()
         // Sunshine may return plain or encrypted RTSP URLs. Moonlight accepts
@@ -324,8 +348,7 @@ class NovaStreamPairing(private val context: Context) {
         params.forEach { (name, value) -> urlBuilder.addQueryParameter(name, value) }
         // Same query construction and ordering as Moonlight's getCompleteUrl().
         urlBuilder.addQueryParameter("uniqueid", id.uniqueId)
-            // GameStream UUID query values are 32 hexadecimal characters, not the
-            // hyphenated 36-character representation returned by UUID.toString().
+            // Moonlight Android uses UUID.randomUUID().toString() here.
             .addQueryParameter("uuid", java.util.UUID.randomUUID().toString())
 
         val request = Request.Builder().url(urlBuilder.build()).get().build()
@@ -377,9 +400,8 @@ class NovaStreamPairing(private val context: Context) {
             prefs.edit().putString("client_key", Base64.encodeToString(kp.private.encoded, Base64.NO_WRAP))
                 .putString("client_cert", Base64.encodeToString(cert.encoded, Base64.NO_WRAP)).apply()
         }
-        // GameStream uses a stable 8-byte (16-hex-character) uniqueid for this
-        // client, plus a fresh 16-byte UUID encoded as 32 hex characters per request.
-        // Do not send java.util.UUID.toString(): its hyphens are not GameStream format.
+        // Keep the stable 8-byte uniqueid. Moonlight Android generates a fresh
+        // standard UUID string for each authenticated HTTPS request.
         val savedUnique = prefs.getString("unique_id", null)
         val unique = if (savedUnique != null && !savedUnique.equals("0123456789ABCDEF", ignoreCase = true) && savedUnique.matches(Regex("[0-9a-fA-F]{16}"))) {
             savedUnique.uppercase()
