@@ -70,6 +70,8 @@ class MainActivity : Activity() {
     private val networkExecutor = Executors.newSingleThreadExecutor()
     // Keep desktop launch independent from background discovery/probe requests.
     private val desktopLaunchExecutor = Executors.newSingleThreadExecutor()
+    private val sessionControlExecutor = Executors.newSingleThreadExecutor()
+    private val activeRemoteSessions = ConcurrentHashMap<String, Int>()
 
     @Suppress("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -489,6 +491,7 @@ class MainActivity : Activity() {
             val cleanHost = host.trim()
             if (cleanHost.isBlank() || cleanHost.length > 253) return
             desktopLaunchExecutor.execute {
+                activeRemoteSessions[cleanHost] = httpsPort.coerceIn(1, 65535)
                 val result = try {
                     NovaStreamPairing(this@MainActivity).launchDesktop(
                         cleanHost, httpsPort.coerceIn(1, 65535), width.coerceIn(640, 3840), height.coerceIn(360, 2160),
@@ -550,7 +553,45 @@ class MainActivity : Activity() {
         if(range!=null&&range.min<0f){if(raw!=0f){if(left)leftTriggerAxisUsed=true else rightTriggerAxisUsed=true};val used=if(left)leftTriggerAxisUsed else rightTriggerAxisUsed;return if(used)GameStreamInput.triggerToByte((raw+1f)/2f)else 0}
         return GameStreamInput.triggerToByte(raw)
     }
-    private fun stopActiveStream(){flushMousePosition();mainHandler.removeCallbacks(mouseMoveRunnable);mouseMovePending=false;mainHandler.removeCallbacks(menuLongPressRunnable);menuButtonDown=false;sessionMenuOpen=false;currentStreamStarter=null;pendingStreamStart=null;if(mouseLeftButtonDown)streamClient?.sendMouseButton(1,false);mouseLeftButtonDown=false;if(mouseRightButtonDown)streamClient?.sendMouseButton(2,false);mouseRightButtonDown=false;if(gamepadMode)sendNeutralGamepad();streamClient?.stop();streamClient=null;gamepadMode=false;streamSurfaceView.visibility=android.view.View.GONE;webView.visibility=android.view.View.VISIBLE;updateStreamChrome();if(::webView.isInitialized){webView.evaluateJavascript("window.novaLinkStreamingMode && window.novaLinkStreamingMode(false)",null);webView.evaluateJavascript("window.novaLinkSessionsEnded && window.novaLinkSessionsEnded()",null)}}
+    private fun stopActiveStream(){
+        flushMousePosition();mainHandler.removeCallbacks(mouseMoveRunnable);mouseMovePending=false
+        mainHandler.removeCallbacks(menuLongPressRunnable);menuButtonDown=false;sessionMenuOpen=false
+        currentStreamStarter=null;pendingStreamStart=null
+        if(mouseLeftButtonDown)streamClient?.sendMouseButton(1,false);mouseLeftButtonDown=false
+        if(mouseRightButtonDown)streamClient?.sendMouseButton(2,false);mouseRightButtonDown=false
+        if(gamepadMode)sendNeutralGamepad()
+        streamClient?.stop();streamClient=null;gamepadMode=false
+        streamSurfaceView.visibility=android.view.View.GONE;webView.visibility=android.view.View.VISIBLE;updateStreamChrome()
+        if(::webView.isInitialized){
+            webView.evaluateJavascript("window.novaLinkStreamingMode && window.novaLinkStreamingMode(false)",null)
+            webView.evaluateJavascript("window.novaLinkSessionTerminationProgress && window.novaLinkSessionTerminationProgress('Sending Moonlight Quit Session to Sunshine…')",null)
+        }
+        val sessions=activeRemoteSessions.entries.map { it.key to it.value }
+        if(sessions.isEmpty()){
+            if(::webView.isInitialized)webView.evaluateJavascript("window.novaLinkSessionsEnded && window.novaLinkSessionsEnded(true,'No active remote sessions were recorded.')",null)
+            return
+        }
+        sessionControlExecutor.execute {
+            val results=mutableListOf<String>()
+            var allEnded=true
+            sessions.forEach { (host,port) ->
+                try {
+                    NovaStreamPairing(this@MainActivity).quitDesktop(host,port)
+                    activeRemoteSessions.remove(host,port)
+                    results.add("$host: Moonlight session ended")
+                } catch(e:Exception) {
+                    allEnded=false
+                    results.add("$host: ${e.message ?: "Quit Session failed"}")
+                }
+            }
+            val message=JSONObject.quote(results.joinToString("\\n"))
+            mainHandler.post {
+                if(::webView.isInitialized)webView.evaluateJavascript(
+                    "window.novaLinkSessionsEnded && window.novaLinkSessionsEnded($allEnded,$message)",null
+                )
+            }
+        }
+    }
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun recordInputDiagnostic(message: String) {
@@ -730,7 +771,7 @@ class MainActivity : Activity() {
         stopDiscovery()
         mainHandler.removeCallbacks(mouseMoveRunnable);mainHandler.removeCallbacks(menuLongPressRunnable)
         streamClient?.stop();streamClient=null
-        discoveryExecutor.shutdownNow();networkExecutor.shutdownNow()
+        discoveryExecutor.shutdownNow();networkExecutor.shutdownNow();desktopLaunchExecutor.shutdownNow();sessionControlExecutor.shutdownNow()
         if (::webView.isInitialized) webView.destroy()
         super.onDestroy()
     }
