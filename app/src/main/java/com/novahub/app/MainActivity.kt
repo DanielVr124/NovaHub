@@ -471,7 +471,7 @@ class MainActivity : Activity() {
             }
         }
         @JavascriptInterface fun sendTextKey(androidKeyCode: Int) {
-            if (gamepadMode || streamClient == null) return
+            if (streamClient == null) return
             val down = GameStreamInput.keyboard(androidKeyCode, true) ?: return
             val up = GameStreamInput.keyboard(androidKeyCode, false) ?: return
             streamClient?.sendKeyboard(down)
