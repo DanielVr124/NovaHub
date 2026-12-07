@@ -51,8 +51,20 @@ class NovaStreamPairing(private val context: Context) {
         // Query the server generation first: GameStream before Gen 7 uses SHA-1,
         // while Gen 7 and Sunshine use SHA-256 for the PIN-derived AES key.
         val serverInfo = get(host, httpsPort + 5, "/serverinfo", mapOf("uniqueid" to id.uniqueId))
-        val serverMajor = xml(serverInfo, "appversion").substringBefore(".").toIntOrNull()
+        val serverAppVersion = xml(serverInfo, "appversion")
+        val serverMajor = serverAppVersion.substringBefore(".").toIntOrNull()
             ?: throw IllegalStateException("Sunshine did not report a valid appversion")
+        val codecText = xml(serverInfo, "ServerCodecModeSupport")
+        val codecSupport = codecText.toIntOrNull()
+            ?: codecText.removePrefix("0x").toLongOrNull(16)?.toInt()
+            ?: 0x00000101
+        // Cache the server metadata while pairing, before a desktop session is active.
+        // Sunshine may not respond to /serverinfo while /launch is starting a session.
+        context.getSharedPreferences(PREFS, 0).edit()
+            .putString("appversion:$host", serverAppVersion)
+            .putString("gfeversion:$host", xml(serverInfo, "GfeVersion"))
+            .putInt("codecsupport:$host", codecSupport)
+            .apply()
         val hashName = if (serverMajor >= 7) "SHA-256" else "SHA-1"
         val salt = ByteArray(16).also(rng::nextBytes)
         val aesKey = MessageDigest.getInstance(hashName)
@@ -207,23 +219,13 @@ class NovaStreamPairing(private val context: Context) {
                 "${if (launchMessage.isNotBlank()) ", message=$launchMessage" else ""}; " +
                 "sessionUrl0 was ${sessionUrl.ifBlank { "<empty>" }})"
         }
-        // Preserve the original working order: launch first, then fetch server metadata.
-        // Server metadata is supplementary to the RTSP session URL returned by
-        // /launch. Some Sunshine setups do not answer the legacy plain-HTTP
-        // /serverinfo endpoint reliably; never let that prevent a valid launch.
+        // Use metadata captured during pairing. Do not make another /serverinfo
+        // request after /launch: Sunshine can leave that legacy HTTP endpoint
+        // unresponsive while it is creating the RTSP session.
         onProgress("Preparing Moonlight session details…")
-        val serverInfo = try {
-            get(host, httpsPort + 5, "/serverinfo", mapOf("uniqueid" to id.uniqueId), timeout = 2500)
-        } catch (e: Exception) {
-            onProgress("Sunshine metadata unavailable; continuing with Moonlight defaults…")
-            ""
-        }
-        val serverAppVersion = xml(serverInfo, "appversion").ifBlank { APP_VERSION }
-        val serverGfeVersion = xml(serverInfo, "GfeVersion")
-        val codecText = xml(serverInfo, "ServerCodecModeSupport")
-        val codecSupport = codecText.toIntOrNull()
-            ?: codecText.removePrefix("0x").toLongOrNull(16)?.toInt()
-            ?: 0x00000101
+        val serverAppVersion = prefs.getString("appversion:$host", null).orEmpty().ifBlank { APP_VERSION }
+        val serverGfeVersion = prefs.getString("gfeversion:$host", "").orEmpty()
+        val codecSupport = prefs.getInt("codecsupport:$host", 0x00000101)
         return JSONObject().put("ok", true).put("host", host).put("app", desktop.first)
             .put("appid", desktop.second).put("sessionUrl", sessionUrl)
             .put("rikey", riKey.hex()).put("rikeyid", riKeyId)
