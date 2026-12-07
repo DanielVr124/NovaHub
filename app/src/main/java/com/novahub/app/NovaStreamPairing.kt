@@ -58,6 +58,7 @@ class NovaStreamPairing(private val context: Context) {
         val codecSupport = codecText.toIntOrNull()
             ?: codecText.removePrefix("0x").toLongOrNull(16)?.toInt()
             ?: 0x00000101
+        // Build-trigger touch: keep the metadata-cache fix intact while restarting CI.
         // Cache the server metadata while pairing, before a desktop session is active.
         // Sunshine may not respond to /serverinfo while /launch is starting a session.
         context.getSharedPreferences(PREFS, 0).edit()
