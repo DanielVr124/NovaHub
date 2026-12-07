@@ -37,9 +37,6 @@ class MainActivity : Activity() {
     private lateinit var rootLayout: FrameLayout
     private lateinit var streamSurfaceView: SurfaceView
     private lateinit var inputDiagnosticsOverlay: TextView
-    private lateinit var streamChrome: LinearLayout
-    private lateinit var streamModeLabel: TextView
-    private lateinit var streamExitButton: TextView
     @Volatile private var inputDiagnosticsEnabled = false
     private val inputDiagnosticLines = ArrayDeque<String>()
     @Volatile private var gamepadMode = false
@@ -50,6 +47,7 @@ class MainActivity : Activity() {
     private var leftTrigger=0; private var rightTrigger=0
     private var leftTriggerAxisUsed=false; private var rightTriggerAxisUsed=false
     private var mouseLeftButtonDown=false
+    private var mouseRightButtonDown=false
     private var streamWidth=1920; private var streamHeight=1080
     private var pendingMouseX=0; private var pendingMouseY=0; private var mouseMovePending=false
     private var lastStickScrollAt=0L
@@ -133,13 +131,6 @@ class MainActivity : Activity() {
         rootLayout.addView(inputDiagnosticsOverlay, FrameLayout.LayoutParams(
             dp(420), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START
         ).apply { setMargins(dp(8), dp(8), dp(8), dp(8)) })
-        streamChrome=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL;setPadding(dp(12),dp(4),dp(8),dp(4));setBackgroundColor(Color.argb(220,9,15,30));visibility=android.view.View.GONE;isClickable=true }
-        streamModeLabel=TextView(this).apply { setTextColor(Color.WHITE);textSize=13f;setPadding(dp(8),dp(8),dp(8),dp(8));isClickable=true;setOnClickListener{toggleInputMode()} }
-        streamExitButton=TextView(this).apply { text="END SESSION  ×";setTextColor(Color.WHITE);textSize=12f;setPadding(dp(12),dp(10),dp(12),dp(10));setBackgroundColor(Color.argb(170,90,35,55));isClickable=true;setOnClickListener{stopActiveStream()} }
-        streamChrome.addView(streamModeLabel,LinearLayout.LayoutParams(0,dp(44),1f))
-        streamChrome.addView(streamExitButton,LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,dp(40)))
-        rootLayout.addView(streamChrome,FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,dp(52),Gravity.TOP))
-        updateStreamChrome()
         setContentView(rootLayout)
     }
 
@@ -399,7 +390,6 @@ class MainActivity : Activity() {
                 leftStickX=0f;leftStickY=0f;rightStickX=0f;rightStickY=0f
                 leftTrigger=0;rightTrigger=0;leftTriggerAxisUsed=false;rightTriggerAxisUsed=false
                 streamWidth=width.coerceIn(640,3840);streamHeight=height.coerceIn(360,2160)
-                streamChrome.visibility=android.view.View.VISIBLE;updateStreamChrome()
                 streamSurfaceView.visibility = android.view.View.VISIBLE
                 webView.visibility = android.view.View.GONE
                 val start = {
@@ -419,10 +409,8 @@ class MainActivity : Activity() {
                                         streamClient?.stop()
                                         streamClient = null
                                         gamepadMode = false
-                                        streamChrome.visibility = android.view.View.GONE
                                         streamSurfaceView.visibility = android.view.View.GONE
                                         webView.visibility = android.view.View.VISIBLE
-                                        updateStreamChrome()
                                     }
                                     if (::webView.isInitialized) webView.evaluateJavascript(
                                         "window.novaLinkOnStreamState && window.novaLinkOnStreamState(" + JSONObject.quote(status) + ")", null
@@ -495,15 +483,12 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun updateStreamChrome(){
-        if(!::streamModeLabel.isInitialized)return
-        streamModeLabel.text=if(gamepadMode) "GAMEPAD MODE  ·  Hold left Menu for 0.9s to return to Mouse Mode" else "MOUSE MODE  ·  Hold left Menu for 0.9s to switch to Gamepad Mode"
-    }
+    private fun updateStreamChrome() { /* Stream view intentionally has no on-screen toolbar. */ }
     private fun toggleInputMode(){
         if(streamClient==null)return
         flushMousePosition()
         if(gamepadMode){sendNeutralGamepad();gamepadMode=false}
-        else {if(mouseLeftButtonDown)streamClient?.sendMouseButton(1,false);mouseLeftButtonDown=false;gamepadButtons=0;leftStickX=0f;leftStickY=0f;rightStickX=0f;rightStickY=0f;leftTrigger=0;rightTrigger=0;gamepadMode=true;sendGamepadState()}
+        else {if(mouseLeftButtonDown)streamClient?.sendMouseButton(1,false);mouseLeftButtonDown=false;if(mouseRightButtonDown)streamClient?.sendMouseButton(2,false);mouseRightButtonDown=false;gamepadButtons=0;leftStickX=0f;leftStickY=0f;rightStickX=0f;rightStickY=0f;leftTrigger=0;rightTrigger=0;gamepadMode=true;sendGamepadState()}
         updateStreamChrome()
     }
     private fun sendNeutralGamepad(){gamepadButtons=0;leftStickX=0f;leftStickY=0f;rightStickX=0f;rightStickY=0f;leftTrigger=0;rightTrigger=0;streamClient?.sendGamepadState(0,0,0,0,0,0,0)}
@@ -519,7 +504,7 @@ class MainActivity : Activity() {
         if(range!=null&&range.min<0f){if(raw!=0f){if(left)leftTriggerAxisUsed=true else rightTriggerAxisUsed=true};val used=if(left)leftTriggerAxisUsed else rightTriggerAxisUsed;return if(used)GameStreamInput.triggerToByte((raw+1f)/2f)else 0}
         return GameStreamInput.triggerToByte(raw)
     }
-    private fun stopActiveStream(){flushMousePosition();mainHandler.removeCallbacks(mouseMoveRunnable);mouseMovePending=false;mainHandler.removeCallbacks(menuLongPressRunnable);menuButtonDown=false;currentStreamStarter=null;pendingStreamStart=null;if(mouseLeftButtonDown)streamClient?.sendMouseButton(1,false);mouseLeftButtonDown=false;if(gamepadMode)sendNeutralGamepad();streamClient?.stop();streamClient=null;gamepadMode=false;streamChrome.visibility=android.view.View.GONE;streamSurfaceView.visibility=android.view.View.GONE;webView.visibility=android.view.View.VISIBLE;updateStreamChrome()}
+    private fun stopActiveStream(){flushMousePosition();mainHandler.removeCallbacks(mouseMoveRunnable);mouseMovePending=false;mainHandler.removeCallbacks(menuLongPressRunnable);menuButtonDown=false;currentStreamStarter=null;pendingStreamStart=null;if(mouseLeftButtonDown)streamClient?.sendMouseButton(1,false);mouseLeftButtonDown=false;if(mouseRightButtonDown)streamClient?.sendMouseButton(2,false);mouseRightButtonDown=false;if(gamepadMode)sendNeutralGamepad();streamClient?.stop();streamClient=null;gamepadMode=false;streamSurfaceView.visibility=android.view.View.GONE;webView.visibility=android.view.View.VISIBLE;updateStreamChrome()}
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun recordInputDiagnostic(message: String) {
@@ -546,6 +531,10 @@ class MainActivity : Activity() {
             if(event.keyCode==KeyEvent.KEYCODE_BUTTON_L2){leftTrigger=if(event.action==KeyEvent.ACTION_DOWN)255 else 0;sendGamepadState();return true}
             if(event.keyCode==KeyEvent.KEYCODE_BUTTON_R2){rightTrigger=if(event.action==KeyEvent.ACTION_DOWN)255 else 0;sendGamepadState();return true}
             val flag=GameStreamInput.androidButtonFlag(event.keyCode);if(flag!=0){gamepadButtons=if(event.action==KeyEvent.ACTION_DOWN)gamepadButtons or flag else gamepadButtons and flag.inv();sendGamepadState()};return true}
+        if(streamClient!=null&&streamSurfaceView.visibility==android.view.View.VISIBLE&&!gamepadMode&&event.keyCode==KeyEvent.KEYCODE_BUTTON_B){
+            when(event.action){KeyEvent.ACTION_DOWN->{if(event.repeatCount==0&&!mouseRightButtonDown){streamClient?.sendMouseButton(2,true);mouseRightButtonDown=true}};KeyEvent.ACTION_UP->{if(mouseRightButtonDown){streamClient?.sendMouseButton(2,false);mouseRightButtonDown=false}}}
+            return true
+        }
         if(streamClient!=null&&streamSurfaceView.visibility==android.view.View.VISIBLE&&!gamepadMode){val packet=GameStreamInput.keyboard(event.keyCode,event.action==KeyEvent.ACTION_DOWN,event.metaState);if(packet!=null&&event.action!=KeyEvent.ACTION_MULTIPLE){streamClient?.sendKeyboard(packet);return true}}
         return super.dispatchKeyEvent(event)
     }
@@ -604,12 +593,8 @@ class MainActivity : Activity() {
             )
         }
         if (streamClient != null && streamSurfaceView.visibility == android.view.View.VISIBLE) {
-            val overChrome = event.y <= streamChrome.height.toFloat() + dp(8)
-            if (gamepadMode) {
-                if (overChrome) return super.dispatchTouchEvent(event)
-                return true
-            }
-            if (!overChrome) {
+            if (gamepadMode) return true
+            run {
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         queueMousePosition(event.x, event.y)
@@ -643,6 +628,8 @@ class MainActivity : Activity() {
             flushMousePosition()
             if (mouseLeftButtonDown) streamClient?.sendMouseButton(1, false)
             mouseLeftButtonDown = false
+            if (mouseRightButtonDown) streamClient?.sendMouseButton(2, false)
+            mouseRightButtonDown = false
             if (gamepadMode) sendNeutralGamepad()
         }
     }
