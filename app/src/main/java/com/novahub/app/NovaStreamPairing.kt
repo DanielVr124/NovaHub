@@ -206,7 +206,7 @@ class NovaStreamPairing(private val context: Context) {
         )
         onProgress("Requesting the desktop session from Sunshine…")
         val launchXml = try {
-            authenticatedGet(host, httpsPort, "/launch", params, serverCert, id, timeout = 30000)
+            authenticatedGet(host, httpsPort, "/launch", params, serverCert, id, timeout = 120000)
         } catch (e: Exception) {
             throw IllegalStateException("Sunshine did not complete the desktop-launch request: ${e.message ?: e.javaClass.simpleName}", e)
         }
