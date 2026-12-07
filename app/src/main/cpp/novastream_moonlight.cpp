@@ -385,28 +385,25 @@ Java_com_novahub_app_NovaStreamMoonlight_nativeStartConnection(
                     g_liStarted = (result == 0);
                     g_active.store(result == 0);
                 }
+
+                // Complete failed-start cleanup before releasing the start lock.
+                // This prevents a new start from replacing the callback while the
+                // previous worker is still reporting its failure.
+                if (result != 0) {
+                    bool attached;
+                    JNIEnv* callbackEnv = getEnv(&attached);
+                    if (callbackEnv != nullptr) {
+                        if (g_callback != nullptr && g_nativeEnded != nullptr) {
+                            callbackEnv->CallVoidMethod(g_callback, g_nativeEnded, result);
+                            if (callbackEnv->ExceptionCheck()) { callbackEnv->ExceptionDescribe(); callbackEnv->ExceptionClear(); }
+                        }
+                        if (g_callback != nullptr) clearCallback(callbackEnv);
+                    }
+                    releaseEnv(attached);
+                }
                 g_startPending = false;
                 lock.unlock();
                 g_connectionCondition.notify_all();
-            }
-
-            // A failed start has no live core to stop. Report it and release the
-            // callback immediately. On success, callbacks must remain registered
-            // for the lifetime of the stream.
-            if (result != 0) {
-                // Serialize failure notification and callback release with stop(),
-                // which may have been requested while LiStartConnection() was pending.
-                std::lock_guard<std::mutex> lock(g_connectionMutex);
-                bool attached;
-                JNIEnv* callbackEnv = getEnv(&attached);
-                if (callbackEnv != nullptr) {
-                    if (g_callback != nullptr && g_nativeEnded != nullptr) {
-                        callbackEnv->CallVoidMethod(g_callback, g_nativeEnded, result);
-                        if (callbackEnv->ExceptionCheck()) { callbackEnv->ExceptionDescribe(); callbackEnv->ExceptionClear(); }
-                    }
-                    if (g_callback != nullptr) clearCallback(callbackEnv);
-                }
-                releaseEnv(attached);
             }
         }).detach();
     } catch (...) {
