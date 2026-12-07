@@ -400,15 +400,11 @@ class NovaStreamPairing(private val context: Context) {
             prefs.edit().putString("client_key", Base64.encodeToString(kp.private.encoded, Base64.NO_WRAP))
                 .putString("client_cert", Base64.encodeToString(cert.encoded, Base64.NO_WRAP)).apply()
         }
-        // Keep the stable 8-byte uniqueid. Moonlight Android generates a fresh
-        // standard UUID string for each authenticated HTTPS request.
-        val savedUnique = prefs.getString("unique_id", null)
-        val unique = if (savedUnique != null && !savedUnique.equals("0123456789ABCDEF", ignoreCase = true) && savedUnique.matches(Regex("[0-9a-fA-F]{16}"))) {
-            savedUnique.uppercase()
-        } else {
-            ByteArray(8).also(rng::nextBytes).hex().uppercase()
-                .also { prefs.edit().putString("unique_id", it).apply() }
-        }
+        // Match Moonlight Android NvHTTP exactly: GameStream clients share this
+        // stable identifier so Sunshine associates the authenticated requests with
+        // the same client/session identity across reconnects and app launches.
+        val unique = "0123456789ABCDEF"
+        prefs.edit().putString("unique_id", unique).apply()
         val storedUuid = prefs.getString("uuid", null)
         val uuid = if (storedUuid != null && storedUuid.matches(
                 Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}")
