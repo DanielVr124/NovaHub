@@ -33,6 +33,18 @@ class GameStreamInputTest {
         assertEquals(GameStreamInput.RIGHT_BUMPER, GameStreamInput.androidButtonFlag(103))
     }
 
+    @Test fun questKeyboardTextMapsLettersDigitsAndPunctuation() {
+        assertEquals(29 to 0, GameStreamInput.textKey('a'))
+        assertEquals(54 to 1, GameStreamInput.textKey('Z'))
+        assertEquals(8 to 0, GameStreamInput.textKey('1'))
+        assertEquals(7 to 0, GameStreamInput.textKey('0'))
+        assertEquals(69 to 1, GameStreamInput.textKey('_'))
+        assertEquals(76 to 1, GameStreamInput.textKey('?'))
+        assertEquals(0xBF, GameStreamInput.windowsVirtualKey(76))
+        assertEquals(0xDE, GameStreamInput.windowsVirtualKey(75))
+        assertNull(GameStreamInput.textKey('🙂'))
+    }
+
     @Test fun axisDeadzoneAndInversionWork() {
         assertEquals(0,GameStreamInput.axisToShort(0f).toInt())
         assertEquals(-32766,GameStreamInput.axisToShort(1f,true).toInt())
