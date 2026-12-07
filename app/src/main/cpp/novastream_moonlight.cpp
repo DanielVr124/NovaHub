@@ -377,9 +377,17 @@ Java_com_novahub_app_NovaStreamMoonlight_nativeStartConnection(
                     audioCallbacks.decodeAndPlaySample = audioPacket;
                     audioCallbacks.capabilities = CAPABILITY_SUPPORTS_ARBITRARY_AUDIO_DURATION;
 
-                    g_liStarted = true;
+                    // LiStartConnection() owns the core until it returns. Once it
+                    // has successfully started, stop it on this same serialized
+                    // worker thread before allowing another session to begin.
+                    // Calling LiStopConnection() later from the UI thread can race
+                    // with a new LiStartConnection() and leave Sunshine sessions alive.
                     result = LiStartConnection(&serverInfo, &streamConfig, &connectionCallbacks,
                         &videoCallbacks, &audioCallbacks, nullptr, 0, nullptr, 0);
+                    if (result == 0) {
+                        LiStopConnection();
+                    }
+                    g_liStarted = false;
                     g_active.store(false);
                 }
                 g_startPending = false;
@@ -411,14 +419,13 @@ Java_com_novahub_app_NovaStreamMoonlight_nativeStartConnection(
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_novahub_app_NovaStreamMoonlight_nativeStopConnection(JNIEnv*, jobject) {
+    // Interrupt is explicitly thread-safe and unblocks LiStartConnection().
+    // The worker performs LiStopConnection() itself after LiStartConnection()
+    // returns, keeping both non-thread-safe core calls serialized.
     g_stopRequested.store(true);
     LiInterruptConnection();
     std::unique_lock<std::mutex> lock(g_connectionMutex);
     g_connectionCondition.wait(lock, [] { return !g_startPending; });
-    if (g_liStarted) {
-        LiStopConnection();
-        g_liStarted = false;
-    }
     g_stopRequested.store(false);
 }
 
