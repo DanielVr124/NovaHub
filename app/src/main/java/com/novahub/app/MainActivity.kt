@@ -40,6 +40,7 @@ class MainActivity : Activity() {
     @Volatile private var inputDiagnosticsEnabled = false
     private val inputDiagnosticLines = ArrayDeque<String>()
     @Volatile private var gamepadMode = false
+    @Volatile private var sessionMenuOpen = false
     private var menuButtonDown = false
     private var menuLongPressTriggered = false
     private var gamepadButtons = 0
@@ -103,7 +104,7 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
-            setBackgroundColor(Color.rgb(8, 11, 24))
+            setBackgroundColor(Color.TRANSPARENT)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.loadWithOverviewMode = true
@@ -390,8 +391,10 @@ class MainActivity : Activity() {
                 leftStickX=0f;leftStickY=0f;rightStickX=0f;rightStickY=0f
                 leftTrigger=0;rightTrigger=0;leftTriggerAxisUsed=false;rightTriggerAxisUsed=false
                 streamWidth=width.coerceIn(640,3840);streamHeight=height.coerceIn(360,2160)
+                sessionMenuOpen = false
                 streamSurfaceView.visibility = android.view.View.VISIBLE
-                webView.visibility = android.view.View.GONE
+                webView.visibility = android.view.View.VISIBLE
+                webView.evaluateJavascript("window.novaLinkStreamingMode && window.novaLinkStreamingMode(true)", null)
                 val start = {
                     try {
                         val client = NovaStreamMoonlightClient(
@@ -409,8 +412,10 @@ class MainActivity : Activity() {
                                         streamClient?.stop()
                                         streamClient = null
                                         gamepadMode = false
+                                        sessionMenuOpen = false
                                         streamSurfaceView.visibility = android.view.View.GONE
                                         webView.visibility = android.view.View.VISIBLE
+                                        webView.evaluateJavascript("window.novaLinkStreamingMode && window.novaLinkStreamingMode(false)", null)
                                     }
                                     if (::webView.isInitialized) webView.evaluateJavascript(
                                         "window.novaLinkOnStreamState && window.novaLinkOnStreamState(" + JSONObject.quote(status) + ")", null
@@ -428,8 +433,10 @@ class MainActivity : Activity() {
                         streamClient = client
                         client.start()
                     } catch (e: Exception) {
+                        sessionMenuOpen = false
                         streamSurfaceView.visibility = android.view.View.GONE
                         webView.visibility = android.view.View.VISIBLE
+                        webView.evaluateJavascript("window.novaLinkStreamingMode && window.novaLinkStreamingMode(false)", null)
                         webView.evaluateJavascript(
                             "window.novaLinkOnStreamState && window.novaLinkOnStreamState(" + JSONObject.quote(e.message ?: "Unable to start Moonlight") + ")", null
                         )
@@ -441,6 +448,28 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface fun stopStream() { runOnUiThread { stopActiveStream() } }
+        @JavascriptInterface fun closeSessionMenu() {
+            runOnUiThread {
+                sessionMenuOpen = false
+                webView.evaluateJavascript("window.novaLinkSessionMenu && window.novaLinkSessionMenu(false)", null)
+            }
+        }
+        @JavascriptInterface fun toggleInputModeFromMenu() {
+            runOnUiThread {
+                toggleInputMode()
+                webView.evaluateJavascript("window.novaLinkInputModeChanged && window.novaLinkInputModeChanged(" + JSONObject.quote(if (gamepadMode) "Gamepad Mode" else "Mouse Mode") + ")", null)
+            }
+        }
+        @JavascriptInterface fun sendText(text: String) {
+            if (!sessionMenuOpen || gamepadMode || streamClient == null) return
+            text.take(512).forEach { character ->
+                val mapping = GameStreamInput.textKey(character) ?: return@forEach
+                val down = GameStreamInput.keyboard(mapping.first, true, mapping.second) ?: return@forEach
+                val up = GameStreamInput.keyboard(mapping.first, false, mapping.second) ?: return@forEach
+                streamClient?.sendKeyboard(down)
+                streamClient?.sendKeyboard(up)
+            }
+        }
 
         @JavascriptInterface fun isHostPaired(host: String): Boolean {
             val cleanHost = host.trim().removePrefix("[").removeSuffix("]")
@@ -490,6 +519,7 @@ class MainActivity : Activity() {
         if(gamepadMode){sendNeutralGamepad();gamepadMode=false}
         else {if(mouseLeftButtonDown)streamClient?.sendMouseButton(1,false);mouseLeftButtonDown=false;if(mouseRightButtonDown)streamClient?.sendMouseButton(2,false);mouseRightButtonDown=false;gamepadButtons=0;leftStickX=0f;leftStickY=0f;rightStickX=0f;rightStickY=0f;leftTrigger=0;rightTrigger=0;gamepadMode=true;sendGamepadState()}
         updateStreamChrome()
+        if (sessionMenuOpen && ::webView.isInitialized) webView.evaluateJavascript("window.novaLinkInputModeChanged && window.novaLinkInputModeChanged(" + JSONObject.quote(if (gamepadMode) "Gamepad Mode" else "Mouse Mode") + ")", null)
     }
     private fun sendNeutralGamepad(){gamepadButtons=0;leftStickX=0f;leftStickY=0f;rightStickX=0f;rightStickY=0f;leftTrigger=0;rightTrigger=0;streamClient?.sendGamepadState(0,0,0,0,0,0,0)}
     private fun sendGamepadState(){streamClient?.sendGamepadState(gamepadButtons,leftTrigger,rightTrigger,GameStreamInput.axisToShort(leftStickX),GameStreamInput.axisToShort(leftStickY,true),GameStreamInput.axisToShort(rightStickX),GameStreamInput.axisToShort(rightStickY,true))}
@@ -504,7 +534,7 @@ class MainActivity : Activity() {
         if(range!=null&&range.min<0f){if(raw!=0f){if(left)leftTriggerAxisUsed=true else rightTriggerAxisUsed=true};val used=if(left)leftTriggerAxisUsed else rightTriggerAxisUsed;return if(used)GameStreamInput.triggerToByte((raw+1f)/2f)else 0}
         return GameStreamInput.triggerToByte(raw)
     }
-    private fun stopActiveStream(){flushMousePosition();mainHandler.removeCallbacks(mouseMoveRunnable);mouseMovePending=false;mainHandler.removeCallbacks(menuLongPressRunnable);menuButtonDown=false;currentStreamStarter=null;pendingStreamStart=null;if(mouseLeftButtonDown)streamClient?.sendMouseButton(1,false);mouseLeftButtonDown=false;if(mouseRightButtonDown)streamClient?.sendMouseButton(2,false);mouseRightButtonDown=false;if(gamepadMode)sendNeutralGamepad();streamClient?.stop();streamClient=null;gamepadMode=false;streamSurfaceView.visibility=android.view.View.GONE;webView.visibility=android.view.View.VISIBLE;updateStreamChrome();if(::webView.isInitialized)webView.evaluateJavascript("window.novaLinkSessionsEnded && window.novaLinkSessionsEnded()",null)}
+    private fun stopActiveStream(){flushMousePosition();mainHandler.removeCallbacks(mouseMoveRunnable);mouseMovePending=false;mainHandler.removeCallbacks(menuLongPressRunnable);menuButtonDown=false;sessionMenuOpen=false;currentStreamStarter=null;pendingStreamStart=null;if(mouseLeftButtonDown)streamClient?.sendMouseButton(1,false);mouseLeftButtonDown=false;if(mouseRightButtonDown)streamClient?.sendMouseButton(2,false);mouseRightButtonDown=false;if(gamepadMode)sendNeutralGamepad();streamClient?.stop();streamClient=null;gamepadMode=false;streamSurfaceView.visibility=android.view.View.GONE;webView.visibility=android.view.View.VISIBLE;updateStreamChrome();if(::webView.isInitialized){webView.evaluateJavascript("window.novaLinkStreamingMode && window.novaLinkStreamingMode(false)",null);webView.evaluateJavascript("window.novaLinkSessionsEnded && window.novaLinkSessionsEnded()",null)}}
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun recordInputDiagnostic(message: String) {
@@ -522,6 +552,18 @@ class MainActivity : Activity() {
             recordInputDiagnostic(
                 "KEY ${KeyEvent.keyCodeToString(event.keyCode)} ${if (event.action == KeyEvent.ACTION_DOWN) "DOWN" else "UP"} repeat=${event.repeatCount} source=0x${event.source.toString(16)} device=${event.device?.name ?: "?"}"
             )
+        }
+        // Y is reserved for NovaLink's in-session menu in either input mode.
+        if (streamClient != null && streamSurfaceView.visibility == android.view.View.VISIBLE &&
+            event.keyCode == KeyEvent.KEYCODE_BUTTON_Y) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                sessionMenuOpen = !sessionMenuOpen
+                webView.evaluateJavascript("window.novaLinkSessionMenu && window.novaLinkSessionMenu(" + sessionMenuOpen + ")", null)
+            }
+            return true
+        }
+        if (sessionMenuOpen && streamClient != null && streamSurfaceView.visibility == android.view.View.VISIBLE) {
+            return super.dispatchKeyEvent(event)
         }
         // Quest Touch reports the left controller's three-line Menu button as
         // BUTTON_START on some firmware, while other Android devices report MENU.
@@ -565,6 +607,9 @@ class MainActivity : Activity() {
             recordInputDiagnostic(
                 "MOTION action=${event.actionMasked} source=0x${event.source.toString(16)} x=${"%.2f".format(event.getAxisValue(MotionEvent.AXIS_X))} y=${"%.2f".format(event.getAxisValue(MotionEvent.AXIS_Y))} rx=${"%.2f".format(event.getAxisValue(MotionEvent.AXIS_RX))} ry=${"%.2f".format(event.getAxisValue(MotionEvent.AXIS_RY))} z=${"%.2f".format(event.getAxisValue(MotionEvent.AXIS_Z))} rz=${"%.2f".format(event.getAxisValue(MotionEvent.AXIS_RZ))} lt=${"%.2f".format(event.getAxisValue(MotionEvent.AXIS_LTRIGGER))} rt=${"%.2f".format(event.getAxisValue(MotionEvent.AXIS_RTRIGGER))} h=${"%.2f".format(event.getAxisValue(MotionEvent.AXIS_HSCROLL))} v=${"%.2f".format(event.getAxisValue(MotionEvent.AXIS_VSCROLL))}"
             )
+        }
+        if (sessionMenuOpen && streamClient != null && streamSurfaceView.visibility == android.view.View.VISIBLE) {
+            return super.dispatchGenericMotionEvent(event)
         }
         if(streamClient!=null&&streamSurfaceView.visibility==android.view.View.VISIBLE){
             val joystick=event.isFromSource(InputDevice.SOURCE_JOYSTICK)||event.isFromSource(InputDevice.SOURCE_GAMEPAD)
@@ -612,6 +657,9 @@ class MainActivity : Activity() {
             recordInputDiagnostic(
                 "TOUCH action=${event.actionMasked} source=0x${event.source.toString(16)} x=${"%.1f".format(event.x)} y=${"%.1f".format(event.y)} device=${event.device?.name ?: "?"}"
             )
+        }
+        if (sessionMenuOpen && streamClient != null && streamSurfaceView.visibility == android.view.View.VISIBLE) {
+            return super.dispatchTouchEvent(event)
         }
         if (streamClient != null && streamSurfaceView.visibility == android.view.View.VISIBLE) {
             if (gamepadMode) return true
