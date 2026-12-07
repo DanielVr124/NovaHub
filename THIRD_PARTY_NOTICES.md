@@ -24,5 +24,5 @@ The native Moonlight core is configured to use
 
 The legacy NovaStream JNI transport currently uses
 [zpl-c/enet](https://github.com/zpl-c/enet) at commit
-`0f2cd89ece8d2c626d5aaef3a748ea888de388d8`. It remains temporarily while the
-Moonlight transport is integrated and validated.
+`0f2cd89ece8d2c626d5aaef3a748ea888de388d8`. It remains temporarily in the native build as a compatibility fallback; the
+active NovaLink streaming path now uses Moonlight common-c.
