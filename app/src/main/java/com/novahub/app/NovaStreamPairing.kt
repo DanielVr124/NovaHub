@@ -120,6 +120,32 @@ class NovaStreamPairing(private val context: Context) {
             .put("message", "NovaLink successfully paired with Sunshine")
     }
 
+    /**
+     * Mirrors Moonlight's Quit Session action: stop the GameStream app on Sunshine
+     * using the authenticated HTTPS /cancel endpoint, then verify currentgame is 0.
+     */
+    fun quitDesktop(hostValue: String, httpsPort: Int): JSONObject {
+        val host = hostValue.trim().removePrefix("[").removeSuffix("]")
+        val id = identity()
+        val prefs = context.getSharedPreferences(PREFS, 0)
+        val certBytes = prefs.getString("host:$host", null)?.let { Base64.decode(it, Base64.NO_WRAP) }
+            ?: throw IllegalStateException("This PC has not been paired with NovaLink")
+        val serverCert = CertificateFactory.getInstance("X.509")
+            .generateCertificate(ByteArrayInputStream(certBytes)) as X509Certificate
+        val cancelXml = authenticatedGet(host, httpsPort, "/cancel", emptyMap(), serverCert, id, timeout = 30000)
+        val cancelled = xml(cancelXml, "cancel").toIntOrNull() ?: 0
+        check(cancelled != 0) {
+            "Sunshine did not confirm the Moonlight Quit Session request: ${statusMessage(cancelXml).ifBlank { cancelXml.take(300) }}"
+        }
+        val serverInfo = get(host, httpsPort + 5, "/serverinfo", mapOf("uniqueid" to id.uniqueId))
+        val currentGame = xml(serverInfo, "currentgame").toIntOrNull() ?: 0
+        check(currentGame == 0) {
+            "Sunshine accepted /cancel but still reports an active app session (currentgame=$currentGame)"
+        }
+        return JSONObject().put("ok", true).put("host", host)
+            .put("message", "Moonlight session terminated by Sunshine")
+    }
+
     fun launchDesktop(hostValue: String, httpsPort: Int, width: Int, height: Int, fps: Int, bitrateMbps: Int, onProgress: (String) -> Unit = {}): JSONObject {
         val host = hostValue.trim().removePrefix("[").removeSuffix("]")
         val id = identity()
