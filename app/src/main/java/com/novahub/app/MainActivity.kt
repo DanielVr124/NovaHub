@@ -396,7 +396,7 @@ class MainActivity : Activity() {
                     try {
                         val client = NovaStreamMoonlightClient(
                             cleanHost, appVersion, gfeVersion, cleanUrl, codecSupport,
-                            streamWidth, streamHeight, fps.coerceIn(30,120),
+                            streamWidth, streamHeight, fps.coerceIn(1,120),
                             bitrate.coerceIn(1,200), riKey, riKeyId,
                             streamSurfaceView.holder.surface,
                             onStatus = { status ->
