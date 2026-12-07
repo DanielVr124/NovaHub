@@ -120,7 +120,7 @@ class NovaStreamPairing(private val context: Context) {
             .put("message", "NovaLink successfully paired with Sunshine")
     }
 
-    fun launchDesktop(hostValue: String, httpsPort: Int, width: Int, height: Int, fps: Int, bitrateMbps: Int): JSONObject {
+    fun launchDesktop(hostValue: String, httpsPort: Int, width: Int, height: Int, fps: Int, bitrateMbps: Int, onProgress: (String) -> Unit = {}): JSONObject {
         val host = hostValue.trim().removePrefix("[").removeSuffix("]")
         val id = identity()
         val prefs = context.getSharedPreferences(PREFS, 0)
@@ -128,6 +128,7 @@ class NovaStreamPairing(private val context: Context) {
             ?: throw IllegalStateException("This PC has not been paired with NovaLink yet")
         val serverCert = CertificateFactory.getInstance("X.509")
             .generateCertificate(ByteArrayInputStream(certBytes)) as X509Certificate
+        onProgress("Checking Sunshine's app list…")
         val appsXml = try {
             authenticatedGet(host, httpsPort, "/applist", emptyMap(), serverCert, id, timeout = 15000)
         } catch (e: Exception) {
@@ -154,6 +155,7 @@ class NovaStreamPairing(private val context: Context) {
             "remoteControllersBitmap" to "0", "gcmap" to "0", "gcpersist" to "0",
             "corever" to "0"
         )
+        onProgress("Requesting the desktop session from Sunshine…")
         val launchXml = try {
             authenticatedGet(host, httpsPort, "/launch", params, serverCert, id, timeout = 30000)
         } catch (e: Exception) {
@@ -180,6 +182,7 @@ class NovaStreamPairing(private val context: Context) {
         }
         // Moonlight's native core needs the host metadata from /serverinfo
         // in addition to the RTSP session URL returned by /launch.
+        onProgress("Preparing Moonlight session details…")
         val serverInfo = get(host, httpsPort + 5, "/serverinfo", mapOf("uniqueid" to id.uniqueId))
         val serverAppVersion = xml(serverInfo, "appversion")
         check(serverAppVersion.isNotBlank()) { "Sunshine did not report its GameStream app version" }
