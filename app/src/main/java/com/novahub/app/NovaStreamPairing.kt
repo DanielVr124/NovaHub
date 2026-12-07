@@ -208,10 +208,17 @@ class NovaStreamPairing(private val context: Context) {
                 "sessionUrl0 was ${sessionUrl.ifBlank { "<empty>" }})"
         }
         // Preserve the original working order: launch first, then fetch server metadata.
+        // Server metadata is supplementary to the RTSP session URL returned by
+        // /launch. Some Sunshine setups do not answer the legacy plain-HTTP
+        // /serverinfo endpoint reliably; never let that prevent a valid launch.
         onProgress("Preparing Moonlight session details…")
-        val serverInfo = get(host, httpsPort + 5, "/serverinfo", mapOf("uniqueid" to id.uniqueId))
-        val serverAppVersion = xml(serverInfo, "appversion")
-        check(serverAppVersion.isNotBlank()) { "Sunshine did not report its GameStream app version" }
+        val serverInfo = try {
+            get(host, httpsPort + 5, "/serverinfo", mapOf("uniqueid" to id.uniqueId), timeout = 2500)
+        } catch (e: Exception) {
+            onProgress("Sunshine metadata unavailable; continuing with Moonlight defaults…")
+            ""
+        }
+        val serverAppVersion = xml(serverInfo, "appversion").ifBlank { APP_VERSION }
         val serverGfeVersion = xml(serverInfo, "GfeVersion")
         val codecText = xml(serverInfo, "ServerCodecModeSupport")
         val codecSupport = codecText.toIntOrNull()
