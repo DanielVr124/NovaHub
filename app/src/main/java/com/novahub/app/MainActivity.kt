@@ -531,7 +531,7 @@ class MainActivity : Activity() {
             if(event.keyCode==KeyEvent.KEYCODE_BUTTON_L2){leftTrigger=if(event.action==KeyEvent.ACTION_DOWN)255 else 0;sendGamepadState();return true}
             if(event.keyCode==KeyEvent.KEYCODE_BUTTON_R2){rightTrigger=if(event.action==KeyEvent.ACTION_DOWN)255 else 0;sendGamepadState();return true}
             val flag=GameStreamInput.androidButtonFlag(event.keyCode);if(flag!=0){gamepadButtons=if(event.action==KeyEvent.ACTION_DOWN)gamepadButtons or flag else gamepadButtons and flag.inv();sendGamepadState()};return true}
-        if(streamClient!=null&&streamSurfaceView.visibility==android.view.View.VISIBLE&&!gamepadMode&&event.keyCode==KeyEvent.KEYCODE_BUTTON_B){
+        if(streamClient!=null&&streamSurfaceView.visibility==android.view.View.VISIBLE&&!gamepadMode&&(event.keyCode==KeyEvent.KEYCODE_BUTTON_B||event.keyCode==KeyEvent.KEYCODE_BACK)){
             when(event.action){KeyEvent.ACTION_DOWN->{if(event.repeatCount==0&&!mouseRightButtonDown){streamClient?.sendMouseButton(2,true);mouseRightButtonDown=true}};KeyEvent.ACTION_UP->{if(mouseRightButtonDown){streamClient?.sendMouseButton(2,false);mouseRightButtonDown=false}}}
             return true
         }
