@@ -68,6 +68,8 @@ class MainActivity : Activity() {
     private val discovered = ConcurrentHashMap<String, JSONObject>()
     private val nsdResolvedHosts = ConcurrentHashMap<String,String>()
     private val networkExecutor = Executors.newSingleThreadExecutor()
+    // Keep desktop launch independent from background discovery/probe requests.
+    private val desktopLaunchExecutor = Executors.newSingleThreadExecutor()
 
     @Suppress("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -486,12 +488,19 @@ class MainActivity : Activity() {
         @JavascriptInterface fun startDesktop(host: String, httpPort: Int, httpsPort: Int, width: Int, height: Int, fps: Int, bitrate: Int) {
             val cleanHost = host.trim()
             if (cleanHost.isBlank() || cleanHost.length > 253) return
-            networkExecutor.execute {
+            desktopLaunchExecutor.execute {
                 val result = try {
                     NovaStreamPairing(this@MainActivity).launchDesktop(
                         cleanHost, httpsPort.coerceIn(1, 65535), width.coerceIn(640, 3840), height.coerceIn(360, 2160),
                         fps.coerceIn(1, 120), bitrate.coerceIn(1, 200)
-                    )
+                    ) { stage ->
+                        mainHandler.post {
+                            if (::webView.isInitialized) webView.evaluateJavascript(
+                                "window.novaLinkDesktopLaunchProgress && window.novaLinkDesktopLaunchProgress(" +
+                                    JSONObject.quote(stage) + ")", null
+                            )
+                        }
+                    }
                 } catch (e: Exception) {
                     JSONObject().put("ok", false).put("host", cleanHost)
                         .put("message", e.message ?: "Unable to launch the desktop session")
