@@ -178,9 +178,21 @@ class NovaStreamPairing(private val context: Context) {
                 "${if (launchMessage.isNotBlank()) ", message=$launchMessage" else ""}; " +
                 "sessionUrl0 was ${sessionUrl.ifBlank { "<empty>" }})"
         }
+        // Moonlight's native core needs the host metadata from /serverinfo
+        // in addition to the RTSP session URL returned by /launch.
+        val serverInfo = get(host, httpsPort + 5, "/serverinfo", mapOf("uniqueid" to id.uniqueId))
+        val serverAppVersion = xml(serverInfo, "appversion")
+        check(serverAppVersion.isNotBlank()) { "Sunshine did not report its GameStream app version" }
+        val serverGfeVersion = xml(serverInfo, "GfeVersion")
+        val codecText = xml(serverInfo, "ServerCodecModeSupport")
+        val codecSupport = codecText.toIntOrNull()
+            ?: codecText.removePrefix("0x").toLongOrNull(16)?.toInt()
+            ?: 0x00000101
         return JSONObject().put("ok", true).put("host", host).put("app", desktop.first)
             .put("appid", desktop.second).put("sessionUrl", sessionUrl)
             .put("rikey", riKey.hex()).put("rikeyid", riKeyId)
+            .put("appVersion", serverAppVersion).put("gfeVersion", serverGfeVersion)
+            .put("codecSupport", codecSupport)
             .put("width", width).put("height", height).put("fps", fps)
             .put("bitrateMbps", bitrateMbps)
     }

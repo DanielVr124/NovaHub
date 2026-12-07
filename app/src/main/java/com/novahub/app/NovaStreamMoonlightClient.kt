@@ -1,0 +1,299 @@
+package com.novahub.app
+
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import android.media.MediaCodec
+import android.media.MediaFormat
+import android.view.Surface
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * GameStream client backed by Moonlight's native protocol engine. Moonlight
+ * owns RTSP, RTP/FEC, encryption, packet ordering, and reliable input; Android
+ * MediaCodec and AudioTrack handle device-side rendering.
+ */
+internal class NovaStreamMoonlightClient(
+    private val host: String,
+    private val appVersion: String,
+    private val gfeVersion: String,
+    private val sessionUrl: String,
+    private val codecSupport: Int,
+    private val width: Int,
+    private val height: Int,
+    private val fps: Int,
+    private val bitrateMbps: Int,
+    private val riKey: ByteArray,
+    private val riKeyId: Int,
+    private val surface: Surface,
+    private val onStatus: (String) -> Unit,
+    private val onStats: (Long, Long) -> Unit
+) {
+    companion object {
+        private const val DR_OK = 0
+        private const val DR_NEED_IDR = -1
+    }
+
+    private val running = AtomicBoolean(false)
+    @Volatile private var videoCodec: MediaCodec? = null
+    @Volatile private var audioCodec: MediaCodec? = null
+    @Volatile private var audioTrack: AudioTrack? = null
+    @Volatile private var decodedFrames = 0L
+    @Volatile private var decodedBytes = 0L
+
+    fun start() {
+        check(running.compareAndSet(false, true)) { "Moonlight stream is already running" }
+        check(surface.isValid) { "The video surface is not ready" }
+        onStatus("Starting Moonlight streaming core…")
+        val result = NovaStreamMoonlight.nativeStartConnection(
+            this, host, appVersion, gfeVersion, sessionUrl, codecSupport,
+            width, height, fps, bitrateMbps, riKey, riKeyId
+        )
+        if (result != 0) {
+            running.set(false)
+            throw IllegalStateException("Moonlight could not start the stream (native error " + result + ")")
+        }
+    }
+
+    fun stop() {
+        if (!running.getAndSet(false)) return
+        try { NovaStreamMoonlight.nativeStopConnection() } catch (_: Exception) { }
+        releaseVideo()
+        releaseAudio()
+    }
+
+    fun sendGamepadState(buttons: Int, leftTrigger: Int, rightTrigger: Int,
+                         leftX: Short, leftY: Short, rightX: Short, rightY: Short) {
+        if (running.get()) NovaStreamMoonlight.nativeSendGamepad(
+            buttons, leftTrigger, rightTrigger, leftX, leftY, rightX, rightY
+        )
+    }
+
+    fun sendMousePosition(x: Int, y: Int) {
+        if (running.get()) NovaStreamMoonlight.nativeSendMousePosition(x, y, width, height)
+    }
+
+    fun sendMouseButton(button: Int, down: Boolean) {
+        if (running.get()) NovaStreamMoonlight.nativeSendMouseButton(button, down)
+    }
+
+    fun sendVerticalScroll(amount: Int) {
+        if (running.get() && amount != 0) NovaStreamMoonlight.nativeSendVerticalScroll(amount)
+    }
+
+    fun sendHorizontalScroll(amount: Int) {
+        if (running.get() && amount != 0) NovaStreamMoonlight.nativeSendHorizontalScroll(amount)
+    }
+
+    fun sendKeyboard(packet: ByteArray) {
+        if (!running.get() || packet.size < 14) return
+        val buffer = ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN)
+        val action = buffer.getInt(4)
+        val key = buffer.getShort(9)
+        val modifiers = packet[11]
+        NovaStreamMoonlight.nativeSendKeyboard(key, if (action == 3) 0x03 else 0x04, modifiers, 0)
+    }
+
+    // Called by the Moonlight common-core JNI callbacks.
+    fun onVideoSetup(videoFormat: Int, streamWidth: Int, streamHeight: Int, redrawRate: Int, flags: Int): Int {
+        return try {
+            releaseVideo()
+            val mime = when {
+                (videoFormat and 0x000f) != 0 -> "video/avc"
+                (videoFormat and 0x0f00) != 0 -> "video/hevc"
+                (videoFormat and 0xf000) != 0 -> "video/av01"
+                else -> throw IllegalArgumentException("Unsupported Moonlight video format " + videoFormat.toString(16))
+            }
+            val codec = MediaCodec.createDecoderByType(mime)
+            val format = MediaFormat.createVideoFormat(mime, streamWidth, streamHeight).apply {
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, (streamWidth * streamHeight).coerceAtMost(16 * 1024 * 1024))
+            }
+            codec.configure(format, surface, null, 0)
+            codec.start()
+            videoCodec = codec
+            onStatus("Moonlight negotiated " + mime.substringAfterLast('/').uppercase() +
+                " " + streamWidth + "×" + streamHeight + " @ " + redrawRate + " FPS")
+            DR_OK
+        } catch (e: Exception) {
+            onStatus("Stream error: video decoder setup failed — " + (e.message ?: e.javaClass.simpleName))
+            DR_NEED_IDR
+        }
+    }
+
+    fun onVideoStart() { }
+    fun onVideoStop() {
+        try { videoCodec?.flush() } catch (_: Exception) { }
+    }
+    fun onVideoCleanup() { releaseVideo() }
+
+    fun onVideoFrame(data: ByteArray, frameNumber: Int, frameType: Int): Int {
+        val codec = videoCodec ?: return DR_NEED_IDR
+        return try {
+            val inputIndex = codec.dequeueInputBuffer(0)
+            if (inputIndex < 0) return DR_NEED_IDR
+            val input = codec.getInputBuffer(inputIndex) ?: return DR_NEED_IDR
+            input.clear()
+            if (data.size > input.remaining()) {
+                codec.queueInputBuffer(inputIndex, 0, 0, 0, 0)
+                return DR_NEED_IDR
+            }
+            input.put(data)
+            val pts = frameNumber.toLong().coerceAtLeast(0L) * 1_000_000L / fps.coerceAtLeast(1)
+            codec.queueInputBuffer(inputIndex, 0, data.size, pts, 0)
+            drainVideo(codec)
+            decodedFrames++
+            decodedBytes += data.size
+            if (decodedFrames % 30L == 0L) onStats(decodedFrames, decodedBytes)
+            DR_OK
+        } catch (_: Exception) {
+            DR_NEED_IDR
+        }
+    }
+
+    private fun drainVideo(codec: MediaCodec) {
+        val info = MediaCodec.BufferInfo()
+        while (true) {
+            val index = codec.dequeueOutputBuffer(info, 0)
+            if (index < 0) break
+            codec.releaseOutputBuffer(index, true)
+        }
+    }
+
+    fun onAudioInit(sampleRate: Int, channels: Int, samplesPerFrame: Int,
+                    streams: Int, coupledStreams: Int, mapping: ByteArray): Int {
+        return try {
+            releaseAudio()
+            val safeChannels = channels.coerceIn(1, 2)
+            val codec = MediaCodec.createDecoderByType("audio/opus")
+            val opusHead = ByteBuffer.allocate(19)
+                .order(ByteOrder.LITTLE_ENDIAN)
+                .put("OpusHead".toByteArray(Charsets.US_ASCII))
+                .put(1)
+                .put(safeChannels.toByte())
+                .putShort(312)
+                .putInt(sampleRate)
+                .putShort(0)
+                .put(0)
+                .array()
+            val format = MediaFormat.createAudioFormat("audio/opus", sampleRate, safeChannels).apply {
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 8192)
+                setByteBuffer("csd-0", ByteBuffer.wrap(opusHead))
+                setByteBuffer("csd-1", ByteBuffer.allocate(8).order(ByteOrder.nativeOrder())
+                    .putLong(6_500_000L).apply { flip() })
+                setByteBuffer("csd-2", ByteBuffer.allocate(8).order(ByteOrder.nativeOrder())
+                    .putLong(80_000_000L).apply { flip() })
+            }
+            codec.configure(format, null, null, 0)
+            codec.start()
+            audioCodec = codec
+
+            val channelMask = if (safeChannels == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO
+            val minBuffer = AudioTrack.getMinBufferSize(sampleRate, channelMask, AudioFormat.ENCODING_PCM_16BIT)
+                .coerceAtLeast(samplesPerFrame * safeChannels * 2)
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_GAME)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build())
+                .setAudioFormat(AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(sampleRate)
+                    .setChannelMask(channelMask)
+                    .build())
+                .setBufferSizeInBytes(minBuffer * 2)
+                .build()
+            track.play()
+            audioTrack = track
+            0
+        } catch (e: Exception) {
+            onStatus("Audio decoder unavailable: " + (e.message ?: e.javaClass.simpleName))
+            -1
+        }
+    }
+
+    fun onAudioStart() {
+        try { audioTrack?.play() } catch (_: Exception) { }
+    }
+
+    fun onAudioStop() {
+        try { audioTrack?.pause() } catch (_: Exception) { }
+        try { audioTrack?.flush() } catch (_: Exception) { }
+    }
+
+    fun onAudioCleanup() { releaseAudio() }
+
+    fun onAudioPacket(packet: ByteArray) {
+        val codec = audioCodec ?: return
+        try {
+            val inputIndex = codec.dequeueInputBuffer(0)
+            if (inputIndex >= 0) {
+                val input = codec.getInputBuffer(inputIndex) ?: return
+                input.clear()
+                if (packet.size <= input.remaining()) {
+                    input.put(packet)
+                    codec.queueInputBuffer(inputIndex, 0, packet.size, 0, 0)
+                } else {
+                    codec.queueInputBuffer(inputIndex, 0, 0, 0, 0)
+                }
+            }
+            val info = MediaCodec.BufferInfo()
+            while (true) {
+                val outputIndex = codec.dequeueOutputBuffer(info, 0)
+                if (outputIndex < 0) break
+                val output = codec.getOutputBuffer(outputIndex)
+                if (output != null && info.size > 0) {
+                    val pcm = ByteArray(info.size)
+                    output.position(info.offset)
+                    output.limit(info.offset + info.size)
+                    output.get(pcm)
+                    audioTrack?.write(pcm, 0, pcm.size)
+                }
+                codec.releaseOutputBuffer(outputIndex, false)
+            }
+        } catch (_: Exception) { }
+    }
+
+    fun onConnectionStageStarting(stage: Int) {
+        onStatus("Moonlight: initializing stream (stage " + stage + ")…")
+    }
+    fun onConnectionStageComplete(stage: Int) { }
+    fun onConnectionStageFailed(stage: Int, error: Int) {
+        onStatus("Stream error: Moonlight setup failed at stage " + stage + " (code " + error + ")")
+    }
+    fun onConnectionStarted() {
+        onStatus("Moonlight connected — receiving desktop video")
+    }
+    fun onConnectionTerminated(error: Int) {
+        if (running.get()) onStatus("Stream error: Sunshine ended the stream (code " + error + ")")
+    }
+    fun onConnectionStatusUpdate(status: Int) {
+        if (status != 0) onStatus("Moonlight reports a degraded network connection")
+    }
+    fun onNativeEnded(result: Int) {
+        if (running.get() && result != 0) {
+            onStatus("Stream error: Moonlight streaming core stopped (code " + result + ")")
+        }
+    }
+
+    private fun releaseVideo() {
+        val codec = videoCodec
+        videoCodec = null
+        try { codec?.stop() } catch (_: Exception) { }
+        try { codec?.release() } catch (_: Exception) { }
+    }
+
+    private fun releaseAudio() {
+        val codec = audioCodec
+        audioCodec = null
+        try { codec?.stop() } catch (_: Exception) { }
+        try { codec?.release() } catch (_: Exception) { }
+        val track = audioTrack
+        audioTrack = null
+        try { track?.pause() } catch (_: Exception) { }
+        try { track?.flush() } catch (_: Exception) { }
+        try { track?.stop() } catch (_: Exception) { }
+        try { track?.release() } catch (_: Exception) { }
+    }
+}

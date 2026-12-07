@@ -1,21 +1,42 @@
 package com.novahub.app
 
 /**
- * JNI boundary for Moonlight's GPL-3.0 moonlight-common-c streaming engine.
- *
- * The native target is built independently from the legacy ENet experiment so
- * the migration can be validated without disturbing the existing connection
- * path. Streaming entry points will be added here as the Surface/MediaCodec
- * callbacks are connected.
+ * JNI bridge to Moonlight's moonlight-common-c protocol engine.
+ * The callback object is a NovaStreamMoonlightClient instance.
  */
 internal object NovaStreamMoonlight {
     init {
         System.loadLibrary("novastream_moonlight")
     }
 
-    external fun nativeCoreInfo(): String
-    external fun nativeStopConnection()
+    external fun nativeStartConnection(
+        callback: Any,
+        host: String,
+        appVersion: String,
+        gfeVersion: String,
+        sessionUrl: String,
+        codecSupport: Int,
+        width: Int,
+        height: Int,
+        fps: Int,
+        bitrateMbps: Int,
+        riKey: ByteArray,
+        riKeyId: Int
+    ): Int
 
-    fun coreInfo(): String = nativeCoreInfo()
-    fun stopConnection() = nativeStopConnection()
+    external fun nativeStopConnection()
+    external fun nativeSendMousePosition(x: Int, y: Int, width: Int, height: Int)
+    external fun nativeSendMouseButton(button: Int, down: Boolean)
+    external fun nativeSendGamepad(
+        buttons: Int,
+        leftTrigger: Int,
+        rightTrigger: Int,
+        leftX: Short,
+        leftY: Short,
+        rightX: Short,
+        rightY: Short
+    )
+    external fun nativeSendVerticalScroll(amount: Int)
+    external fun nativeSendHorizontalScroll(amount: Int)
+    external fun nativeSendKeyboard(key: Short, action: Byte, modifiers: Byte, flags: Byte)
 }

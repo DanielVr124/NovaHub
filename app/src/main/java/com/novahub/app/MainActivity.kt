@@ -55,7 +55,7 @@ class MainActivity : Activity() {
     private var lastStickScrollAt=0L
     private val menuLongPressRunnable=Runnable { if(menuButtonDown && streamClient!=null){menuLongPressTriggered=true;toggleInputMode()} }
     private val mouseMoveRunnable=Runnable { mouseMovePending=false;streamClient?.sendMousePosition(pendingMouseX,pendingMouseY) }
-    private var streamClient: NovaStreamRtspClient? = null
+    private var streamClient: NovaStreamMoonlightClient? = null
     private var pendingStreamStart: (() -> Unit)? = null
     private var currentStreamStarter: (() -> Unit)? = null
     private lateinit var wifiManager: WifiManager
@@ -382,10 +382,16 @@ class MainActivity : Activity() {
             }
         }
 
-        @JavascriptInterface fun startStream(sessionUrl: String, riKeyHex: String, width: Int, height: Int, fps: Int, bitrate: Int) {
+        @JavascriptInterface fun startStream(
+            host: String, sessionUrl: String, riKeyHex: String, riKeyId: Int,
+            appVersion: String, gfeVersion: String, codecSupport: Int,
+            width: Int, height: Int, fps: Int, bitrate: Int
+        ) {
+            val cleanHost = host.trim()
             val cleanUrl = sessionUrl.trim()
-            if ((!cleanUrl.startsWith("rtsp://") && !cleanUrl.startsWith("rtspenc://")) ||
-                !riKeyHex.matches(Regex("[0-9a-fA-F]{32}"))) return
+            if (cleanHost.isBlank() || cleanHost.length > 253 ||
+                (!cleanUrl.startsWith("rtsp://") && !cleanUrl.startsWith("rtspenc://")) ||
+                !riKeyHex.matches(Regex("[0-9a-fA-F]{32}")) || appVersion.isBlank()) return
             val riKey = ByteArray(16) { i -> riKeyHex.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
             runOnUiThread {
                 streamClient?.stop()
@@ -398,10 +404,11 @@ class MainActivity : Activity() {
                 webView.visibility = android.view.View.GONE
                 val start = {
                     try {
-                        val client = NovaStreamRtspClient(
-                            cleanUrl, streamSurfaceView.holder.surface,
-                            streamWidth, streamHeight,
-                            fps.coerceIn(30, 120), bitrate.coerceIn(1, 200), riKey,
+                        val client = NovaStreamMoonlightClient(
+                            cleanHost, appVersion, gfeVersion, cleanUrl, codecSupport,
+                            streamWidth, streamHeight, fps.coerceIn(30,120),
+                            bitrate.coerceIn(1,200), riKey, riKeyId,
+                            streamSurfaceView.holder.surface,
                             onStatus = { status ->
                                 mainHandler.post {
                                     if (status.startsWith("Stream error:")) {
@@ -433,7 +440,7 @@ class MainActivity : Activity() {
                         streamSurfaceView.visibility = android.view.View.GONE
                         webView.visibility = android.view.View.VISIBLE
                         webView.evaluateJavascript(
-                            "window.novaLinkOnStreamState && window.novaLinkOnStreamState(" + JSONObject.quote(e.message ?: "Unable to start video") + ")", null
+                            "window.novaLinkOnStreamState && window.novaLinkOnStreamState(" + JSONObject.quote(e.message ?: "Unable to start Moonlight") + ")", null
                         )
                     }
                 }
