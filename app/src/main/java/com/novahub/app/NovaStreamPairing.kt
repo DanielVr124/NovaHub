@@ -50,7 +50,7 @@ class NovaStreamPairing(private val context: Context) {
         val id = identity()
         // Query the server generation first: GameStream before Gen 7 uses SHA-1,
         // while Gen 7 and Sunshine use SHA-256 for the PIN-derived AES key.
-        val serverInfo = get(host, httpPort, "/serverinfo", mapOf("uniqueid" to id.uniqueId))
+        val serverInfo = get(host, httpsPort + 5, "/serverinfo", mapOf("uniqueid" to id.uniqueId))
         val serverMajor = xml(serverInfo, "appversion").substringBefore(".").toIntOrNull()
             ?: throw IllegalStateException("Sunshine did not report a valid appversion")
         val hashName = if (serverMajor >= 7) "SHA-256" else "SHA-1"
