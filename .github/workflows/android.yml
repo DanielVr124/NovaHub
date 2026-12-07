@@ -1,5 +1,6 @@
 name: Build NovaLink APK
 # Retry after transient Actions startup failure
+# Rebuild current feature branch with cached Sunshine launch metadata fix
 
 on:
   push:
