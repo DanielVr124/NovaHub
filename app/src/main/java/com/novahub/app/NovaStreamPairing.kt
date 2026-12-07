@@ -208,8 +208,20 @@ class NovaStreamPairing(private val context: Context) {
         }
         // Moonlight's native core needs the host metadata from /serverinfo
         // in addition to the RTSP session URL returned by /launch.
-        onProgress("Preparing Moonlight session details…")
-        val serverInfo = get(host, httpPort, "/serverinfo", mapOf("uniqueid" to id.uniqueId))
+        onProgress("Fetching authenticated Sunshine server details…")
+        // Match Moonlight's NvHTTP.getServerInfo(): once paired, query serverinfo
+        // over HTTPS with the pinned Sunshine certificate and NovaLink client cert.
+        // Fall back to HTTP only when the pinned certificate no longer matches,
+        // which is the signal Moonlight uses to allow re-pairing.
+        val serverInfo = try {
+            authenticatedGet(host, httpsPort, "/serverinfo", emptyMap(), serverCert, id, timeout = 15000)
+        } catch (e: javax.net.ssl.SSLHandshakeException) {
+            val certificateMismatch = e.cause is java.security.cert.CertificateException ||
+                e.cause?.cause is java.security.cert.CertificateException
+            if (!certificateMismatch) throw e
+            onProgress("Sunshine certificate changed; checking server details over HTTP…")
+            get(host, httpPort, "/serverinfo", emptyMap())
+        }
         val serverAppVersion = xml(serverInfo, "appversion")
         check(serverAppVersion.isNotBlank()) { "Sunshine did not report its GameStream app version" }
         val serverGfeVersion = xml(serverInfo, "GfeVersion")
