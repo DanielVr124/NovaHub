@@ -1,4 +1,5 @@
 name: Build NovaLink APK
+# Retry after transient Actions startup failure
 
 on:
   push:
