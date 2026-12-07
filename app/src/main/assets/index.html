@@ -122,6 +122,7 @@ $("sessionKeyboardBtn").onclick=function(){const dock=$("keyboardDock"),field=$(
 $("sessionInputModeBtn").onclick=function(){if(window.NovaLinkNative)window.NovaLinkNative.toggleInputModeFromMenu();};
 $("sessionEndBtn").onclick=function(){if(window.NovaLinkNative)window.NovaLinkNative.stopStream();};
 $("sessionKeyboardInput").addEventListener("input",function(){if(!sessionKeyboardReady)return;const value=this.value;if(value&&window.NovaLinkNative)window.NovaLinkNative.sendText(value);this.value="";});
+$("sessionKeyboardInput").addEventListener("keydown",function(event){if(event.key==="Backspace"&&window.NovaLinkNative){window.NovaLinkNative.sendTextKey(67);event.preventDefault();}});
 window.novaLinkOnStreamState=function(status){$("connectTitle").textContent=status.indexOf("error")>=0?"Stream connection issue":"NovaStream";$("connectDesc").textContent=status;$("networkPill").textContent=status.indexOf("error")>=0?"STREAM ERROR":"STREAM ACTIVE";};
 window.novaLinkOnStreamStats=function(packets,bytes){$("networkPill").textContent="VIDEO "+packets+" PKT";};
 $("cancelPair").onclick=function(){$("pairModal").classList.remove("open")};
