@@ -414,6 +414,9 @@ class MainActivity : Activity() {
                                     if (status.startsWith("Stream error:")) {
                                         currentStreamStarter = null
                                         pendingStreamStart = null
+                                        // The core remains initialized after a remote termination
+                                        // or decoder failure. Stop it before dropping the client ref.
+                                        streamClient?.stop()
                                         streamClient = null
                                         gamepadMode = false
                                         streamChrome.visibility = android.view.View.GONE
