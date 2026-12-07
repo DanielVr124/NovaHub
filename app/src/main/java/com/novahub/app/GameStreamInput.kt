@@ -100,40 +100,7 @@ internal object GameStreamInput {
             '`' -> 68 to 0; '~' -> 68 to 1
             ',' -> 55 to 0; '<' -> 55 to 1
             '.' -> 56 to 0; '>' -> 56 to 1
-            '!' -> 8 to 1; '@' -> 9 to 1; '#' -> 10 to 1; '
-        96->A; 97->B; 99->X; 100->Y; 102->LEFT_BUMPER; 103->RIGHT_BUMPER
-        106->LEFT_STICK; 107->RIGHT_STICK; 108->START; 109,4->BACK; 110->GUIDE
-        19->UP; 20->DOWN; 21->LEFT; 22->RIGHT
-        268->UP or LEFT; 269->UP or RIGHT; 270->DOWN or LEFT; 271->DOWN or RIGHT
-        else->0
-    }
-
-    fun windowsVirtualKey(code:Int):Int?=when {
-        code in 29..54 -> 0x41+(code-29)
-        code in 7..16 -> if(code==16) 0x39 else 0x30+(code-7)
-        else -> when(code) {
-            19->0x26; 20->0x28; 21->0x25; 22->0x27; 61->9; 62->0x20
-            55->0xBC; 56->0xBE; 68->0xC0; 69->0xBD; 70->0xBB
-            71->0xDB; 72->0xDD; 73->0xDC; 74->0xBA; 75->0xDE; 76->0xBF
-            66->0x0D; 67->8; 111->0x1B; 59,60->0x10; 113,114->0x11
-            57,58->0x12; 92->0x21; 93->0x22; 122->0x24; 123->0x23
-            124->0x2D; 112->0x2E; in 131..142->0x70+(code-131); else->null
-        }
-    }
-
-    fun axisToShort(value:Float,invert:Boolean=false,deadzone:Float=0.12f):Short {
-        var v=value.coerceIn(-1f,1f)
-        if(abs(v)<=deadzone) v=0f else v=sign(v)*((abs(v)-deadzone)/(1f-deadzone))
-        if(invert) v=-v
-        return (v*32766f).toInt().coerceIn(-32766,32766).toShort()
-    }
-    fun triggerToByte(value:Float)=(value.coerceIn(0f,1f)*255f).toInt()
-    private fun putHeader(out:ByteBuffer,magic:Int,payloadSize:Int) {
-        out.order(ByteOrder.BIG_ENDIAN).putInt(4+payloadSize)
-        out.order(ByteOrder.LITTLE_ENDIAN).putInt(magic)
-    }
-}
- -> 11 to 1
+            '!' -> 8 to 1; '@' -> 9 to 1; '#' -> 10 to 1; '$' -> 11 to 1
             '%' -> 12 to 1; '^' -> 13 to 1; '&' -> 14 to 1; '*' -> 15 to 1
             '(' -> 16 to 1; ')' -> 7 to 1
             else -> null
