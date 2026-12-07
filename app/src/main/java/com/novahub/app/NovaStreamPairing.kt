@@ -324,7 +324,9 @@ class NovaStreamPairing(private val context: Context) {
         params.forEach { (name, value) -> urlBuilder.addQueryParameter(name, value) }
         // Same query construction and ordering as Moonlight's getCompleteUrl().
         urlBuilder.addQueryParameter("uniqueid", id.uniqueId)
-            .addQueryParameter("uuid", java.util.UUID.randomUUID().toString())
+            // GameStream UUID query values are 32 hexadecimal characters, not the
+            // hyphenated 36-character representation returned by UUID.toString().
+            .addQueryParameter("uuid", java.util.UUID.randomUUID().toString().replace("-", "").uppercase())
 
         val request = Request.Builder().url(urlBuilder.build()).get().build()
         val response: okhttp3.Response = requestClient.newCall(request).execute()
