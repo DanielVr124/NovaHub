@@ -461,7 +461,7 @@ class MainActivity : Activity() {
             }
         }
         @JavascriptInterface fun sendText(text: String) {
-            if (gamepadMode || streamClient == null) return
+            if (streamClient == null) return
             text.take(512).forEach { character ->
                 val mapping = GameStreamInput.textKey(character) ?: return@forEach
                 val down = GameStreamInput.keyboard(mapping.first, true, mapping.second) ?: return@forEach
