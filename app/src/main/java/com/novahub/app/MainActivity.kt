@@ -71,7 +71,7 @@ class MainActivity : Activity() {
     // Keep desktop launch independent from background discovery/probe requests.
     private val desktopLaunchExecutor = Executors.newSingleThreadExecutor()
     private val sessionControlExecutor = Executors.newSingleThreadExecutor()
-    private val activeRemoteSessions = ConcurrentHashMap<String, Int>()
+    private val activeRemoteSessions = ConcurrentHashMap<String, Pair<Int, Int>>()
 
     @Suppress("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -491,10 +491,10 @@ class MainActivity : Activity() {
             val cleanHost = host.trim()
             if (cleanHost.isBlank() || cleanHost.length > 253) return
             desktopLaunchExecutor.execute {
-                activeRemoteSessions[cleanHost] = httpsPort.coerceIn(1, 65535)
+                activeRemoteSessions[cleanHost] = httpPort.coerceIn(1, 65535) to httpsPort.coerceIn(1, 65535)
                 val result = try {
                     NovaStreamPairing(this@MainActivity).launchDesktop(
-                        cleanHost, httpsPort.coerceIn(1, 65535), width.coerceIn(640, 3840), height.coerceIn(360, 2160),
+                        cleanHost, httpPort.coerceIn(1, 65535), httpsPort.coerceIn(1, 65535), width.coerceIn(640, 3840), height.coerceIn(360, 2160),
                         fps.coerceIn(1, 120), bitrate.coerceIn(1, 200)
                     ) { stage ->
                         mainHandler.post {
@@ -574,10 +574,10 @@ class MainActivity : Activity() {
         sessionControlExecutor.execute {
             val results=mutableListOf<String>()
             var allEnded=true
-            sessions.forEach { (host,port) ->
+            sessions.forEach { (host,ports) ->
                 try {
-                    NovaStreamPairing(this@MainActivity).quitDesktop(host,port)
-                    activeRemoteSessions.remove(host,port)
+                    NovaStreamPairing(this@MainActivity).quitDesktop(host,ports.first,ports.second)
+                    activeRemoteSessions.remove(host,ports)
                     results.add("$host: Moonlight session ended")
                 } catch(e:Exception) {
                     allEnded=false
