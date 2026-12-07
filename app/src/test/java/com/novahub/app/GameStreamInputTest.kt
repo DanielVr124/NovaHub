@@ -42,7 +42,7 @@ class GameStreamInputTest {
         assertEquals(76 to 1, GameStreamInput.textKey('?'))
         assertEquals(0xBF, GameStreamInput.windowsVirtualKey(76))
         assertEquals(0xDE, GameStreamInput.windowsVirtualKey(75))
-        assertNull(GameStreamInput.textKey('🙂'))
+        assertNull(GameStreamInput.textKey('\u00e9'))
     }
 
     @Test fun axisDeadzoneAndInversionWork() {
