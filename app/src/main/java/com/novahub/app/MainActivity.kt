@@ -523,8 +523,29 @@ class MainActivity : Activity() {
                 "KEY ${KeyEvent.keyCodeToString(event.keyCode)} ${if (event.action == KeyEvent.ACTION_DOWN) "DOWN" else "UP"} repeat=${event.repeatCount} source=0x${event.source.toString(16)} device=${event.device?.name ?: "?"}"
             )
         }
-        if(streamClient!=null&&streamSurfaceView.visibility==android.view.View.VISIBLE&&event.keyCode==KeyEvent.KEYCODE_MENU){
-            when(event.action){KeyEvent.ACTION_DOWN->if(!menuButtonDown&&event.repeatCount==0){menuButtonDown=true;menuLongPressTriggered=false;mainHandler.postDelayed(menuLongPressRunnable,900)};KeyEvent.ACTION_UP->{mainHandler.removeCallbacks(menuLongPressRunnable);menuButtonDown=false;if(!menuLongPressTriggered&&gamepadMode){gamepadButtons=gamepadButtons or GameStreamInput.START;sendGamepadState();gamepadButtons=gamepadButtons and GameStreamInput.START.inv();sendGamepadState()}}}
+        // Quest Touch reports the left controller's three-line Menu button as
+        // BUTTON_START on some firmware, while other Android devices report MENU.
+        // Keep the Meta system button out of this path.
+        val isControllerMenuButton = event.keyCode == KeyEvent.KEYCODE_MENU ||
+            event.keyCode == KeyEvent.KEYCODE_BUTTON_START
+        if(streamClient!=null&&streamSurfaceView.visibility==android.view.View.VISIBLE&&isControllerMenuButton){
+            when(event.action){
+                KeyEvent.ACTION_DOWN -> if(!menuButtonDown&&event.repeatCount==0){
+                    menuButtonDown=true
+                    menuLongPressTriggered=false
+                    mainHandler.postDelayed(menuLongPressRunnable,900)
+                }
+                KeyEvent.ACTION_UP -> {
+                    mainHandler.removeCallbacks(menuLongPressRunnable)
+                    menuButtonDown=false
+                    if(!menuLongPressTriggered&&gamepadMode){
+                        gamepadButtons=gamepadButtons or GameStreamInput.START
+                        sendGamepadState()
+                        gamepadButtons=gamepadButtons and GameStreamInput.START.inv()
+                        sendGamepadState()
+                    }
+                }
+            }
             return true
         }
         if(streamClient!=null&&streamSurfaceView.visibility==android.view.View.VISIBLE&&gamepadMode){
