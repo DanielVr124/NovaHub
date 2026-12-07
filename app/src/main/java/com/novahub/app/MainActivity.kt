@@ -461,7 +461,7 @@ class MainActivity : Activity() {
             }
         }
         @JavascriptInterface fun sendText(text: String) {
-            if (!sessionMenuOpen || gamepadMode || streamClient == null) return
+            if (gamepadMode || streamClient == null) return
             text.take(512).forEach { character ->
                 val mapping = GameStreamInput.textKey(character) ?: return@forEach
                 val down = GameStreamInput.keyboard(mapping.first, true, mapping.second) ?: return@forEach
@@ -469,6 +469,13 @@ class MainActivity : Activity() {
                 streamClient?.sendKeyboard(down)
                 streamClient?.sendKeyboard(up)
             }
+        }
+        @JavascriptInterface fun sendTextKey(androidKeyCode: Int) {
+            if (gamepadMode || streamClient == null) return
+            val down = GameStreamInput.keyboard(androidKeyCode, true) ?: return
+            val up = GameStreamInput.keyboard(androidKeyCode, false) ?: return
+            streamClient?.sendKeyboard(down)
+            streamClient?.sendKeyboard(up)
         }
 
         @JavascriptInterface fun isHostPaired(host: String): Boolean {
@@ -559,6 +566,7 @@ class MainActivity : Activity() {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                 sessionMenuOpen = !sessionMenuOpen
                 webView.evaluateJavascript("window.novaLinkSessionMenu && window.novaLinkSessionMenu(" + sessionMenuOpen + ")", null)
+                webView.evaluateJavascript("window.novaLinkInputModeChanged && window.novaLinkInputModeChanged(" + JSONObject.quote(if (gamepadMode) "Gamepad Mode" else "Mouse Mode") + ")", null)
             }
             return true
         }
