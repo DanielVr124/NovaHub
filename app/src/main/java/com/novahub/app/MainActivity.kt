@@ -600,6 +600,22 @@ class MainActivity : Activity() {
     }
 
     private fun updateStreamChrome() { /* Stream view intentionally has no on-screen toolbar. */ }
+    /**
+     * Toggles the in-session drawer and records which input opened it, so a binding
+     * that never fires is visible in the diagnostics log instead of a silent no-op.
+     */
+    private fun toggleSessionMenu(source: String) {
+        sessionMenuOpen = !sessionMenuOpen
+        NovaLinkLog.add("session menu " + (if (sessionMenuOpen) "opened" else "closed") + " (" + source + ")")
+        if (!::webView.isInitialized) return
+        webView.evaluateJavascript(
+            "window.novaLinkSessionMenu && window.novaLinkSessionMenu(" + sessionMenuOpen + ")", null
+        )
+        webView.evaluateJavascript(
+            "window.novaLinkInputModeChanged && window.novaLinkInputModeChanged(" +
+                JSONObject.quote(if (gamepadMode) "Gamepad Mode" else "Mouse Mode") + ")", null
+        )
+    }
     private fun toggleInputMode(){
         if(streamClient==null)return
         flushMousePosition()
@@ -679,14 +695,22 @@ class MainActivity : Activity() {
                 "KEY ${KeyEvent.keyCodeToString(event.keyCode)} ${if (event.action == KeyEvent.ACTION_DOWN) "DOWN" else "UP"} repeat=${event.repeatCount} source=0x${event.source.toString(16)} device=${event.device?.name ?: "?"}"
             )
         }
+        // Controller buttons that reach the app while streaming are recorded, so a
+        // binding that never fires shows up as a missing key in the diagnostics log.
+        if (streamClient != null && event.action == KeyEvent.ACTION_DOWN &&
+            (event.keyCode == KeyEvent.KEYCODE_MENU || event.keyCode == KeyEvent.KEYCODE_BUTTON_START ||
+                event.keyCode in KeyEvent.KEYCODE_BUTTON_A..KeyEvent.KEYCODE_BUTTON_MODE)
+        ) {
+            NovaLinkLog.add(
+                "key: " + KeyEvent.keyCodeToString(event.keyCode) +
+                    " source=0x" + event.source.toString(16) +
+                    " device=" + (event.device?.name ?: "?")
+            )
+        }
         // Y is reserved for NovaLink's in-session menu in either input mode.
         if (streamClient != null && streamSurfaceView.visibility == android.view.View.VISIBLE &&
             event.keyCode == KeyEvent.KEYCODE_BUTTON_Y) {
-            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                sessionMenuOpen = !sessionMenuOpen
-                webView.evaluateJavascript("window.novaLinkSessionMenu && window.novaLinkSessionMenu(" + sessionMenuOpen + ")", null)
-                webView.evaluateJavascript("window.novaLinkInputModeChanged && window.novaLinkInputModeChanged(" + JSONObject.quote(if (gamepadMode) "Gamepad Mode" else "Mouse Mode") + ")", null)
-            }
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) toggleSessionMenu("Y button")
             return true
         }
         if (sessionMenuOpen && streamClient != null && streamSurfaceView.visibility == android.view.View.VISIBLE) {
@@ -712,6 +736,12 @@ class MainActivity : Activity() {
                         sendGamepadState()
                         gamepadButtons=gamepadButtons and GameStreamInput.START.inv()
                         sendGamepadState()
+                    } else if(!menuLongPressTriggered&&!gamepadMode){
+                        // Quest firmware does not always report the left controller's Y
+                        // button as BUTTON_Y. In Mouse Mode a short press of the left
+                        // Menu button opens the same drawer; the long press still
+                        // switches input mode in both directions.
+                        toggleSessionMenu("Menu button")
                     }
                 }
             }
