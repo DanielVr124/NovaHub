@@ -56,7 +56,13 @@ class MainActivity : Activity() {
     private var pendingMouseX=0; private var pendingMouseY=0; private var mouseMovePending=false
     private var lastStickScrollAt=0L
     private val menuLongPressRunnable=Runnable { if(menuButtonDown && streamClient!=null){menuLongPressTriggered=true;toggleInputMode()} }
-    private val mouseMoveRunnable=Runnable { mouseMovePending=false;streamClient?.sendMousePosition(pendingMouseX,pendingMouseY) }
+    private val mouseExecutor = Executors.newSingleThreadExecutor()
+    private val mouseSendLock = Any()
+    @Volatile private var mouseSendQueued = false
+    @Volatile private var lastMouseSendAt = 0L
+    // Wheel notches are emitted as whole units; Moonlight counts 120 units per notch.
+    private var scrollAccumulatorY = 0f
+    private var scrollAccumulatorX = 0f
     private var streamClient: NovaStreamMoonlightClient? = null
     private var pendingStreamStart: (() -> Unit)? = null
     private var currentStreamStarter: (() -> Unit)? = null
@@ -644,9 +650,66 @@ class MainActivity : Activity() {
     }
     private fun sendNeutralGamepad(){gamepadButtons=0;leftStickX=0f;leftStickY=0f;rightStickX=0f;rightStickY=0f;leftTrigger=0;rightTrigger=0;streamClient?.sendGamepadState(0,0,0,0,0,0,0)}
     private fun sendGamepadState(){streamClient?.sendGamepadState(gamepadButtons,leftTrigger,rightTrigger,GameStreamInput.axisToShort(leftStickX),GameStreamInput.axisToShort(leftStickY,true),GameStreamInput.axisToShort(rightStickX),GameStreamInput.axisToShort(rightStickY,true))}
-    private fun queueMousePosition(x:Float,y:Float){val w=streamSurfaceView.width.coerceAtLeast(1);val h=streamSurfaceView.height.coerceAtLeast(1);pendingMouseX=((x/w)*(streamWidth-1)).toInt().coerceIn(0,streamWidth-1);pendingMouseY=((y/h)*(streamHeight-1)).toInt().coerceIn(0,streamHeight-1);mouseMovePending=false;mainHandler.removeCallbacks(mouseMoveRunnable);streamClient?.sendMousePosition(pendingMouseX,pendingMouseY)}
-    private fun flushMousePosition(){mainHandler.removeCallbacks(mouseMoveRunnable);mouseMovePending=false}
-    private fun sendStickScroll(x:Float,y:Float){val now=android.os.SystemClock.uptimeMillis();if(now-lastStickScrollAt<16)return;lastStickScrollAt=now;if(kotlin.math.abs(y)>0.16f)streamClient?.sendVerticalScroll((-y*8f).toInt().coerceIn(-24,24));if(kotlin.math.abs(x)>0.16f)streamClient?.sendHorizontalScroll((x*8f).toInt().coerceIn(-24,24))}
+    /**
+     * The remote cursor is positioned absolutely, so only the newest sample matters.
+     * Encrypting and queueing every pointer sample synchronously on the UI thread made
+     * the cursor move in visible steps, so samples are coalesced and sent on their own
+     * thread at no more than 125 Hz.
+     */
+    private fun queueMousePosition(x: Float, y: Float) {
+        val w = streamSurfaceView.width.coerceAtLeast(1)
+        val h = streamSurfaceView.height.coerceAtLeast(1)
+        pendingMouseX = ((x / w) * (streamWidth - 1)).toInt().coerceIn(0, streamWidth - 1)
+        pendingMouseY = ((y / h) * (streamHeight - 1)).toInt().coerceIn(0, streamHeight - 1)
+        mouseMovePending = true
+        synchronized(mouseSendLock) {
+            if (mouseSendQueued) return
+            mouseSendQueued = true
+        }
+        mouseExecutor.execute {
+            try {
+                val wait = 8L - (android.os.SystemClock.uptimeMillis() - lastMouseSendAt)
+                if (wait > 0) Thread.sleep(wait)
+                lastMouseSendAt = android.os.SystemClock.uptimeMillis()
+                synchronized(mouseSendLock) { mouseSendQueued = false }
+                if (!mouseMovePending) return@execute
+                mouseMovePending = false
+                val client = streamClient ?: return@execute
+                client.sendMousePosition(pendingMouseX, pendingMouseY)
+            } catch (_: InterruptedException) {
+            }
+        }
+    }
+
+    /** Sends the newest position right away so a button press happens where the pointer is. */
+    private fun flushMousePosition() {
+        if (!mouseMovePending) return
+        mouseMovePending = false
+        streamClient?.sendMousePosition(pendingMouseX, pendingMouseY)
+    }
+
+    /**
+     * One wheel notch is 120 units in the GameStream protocol. The previous factor sent
+     * up to eight notches per pointer sample and truncated fractional stick deflection
+     * to zero, which is why scrolling jumped in steps.
+     */
+    private fun sendStickScroll(x: Float, y: Float) {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - lastStickScrollAt < 16) return
+        lastStickScrollAt = now
+        if (kotlin.math.abs(y) > 0.16f) scrollAccumulatorY += -y * 0.3f else scrollAccumulatorY = 0f
+        if (kotlin.math.abs(x) > 0.16f) scrollAccumulatorX += x * 0.3f else scrollAccumulatorX = 0f
+        val notchesY = scrollAccumulatorY.toInt().coerceIn(-3, 3)
+        if (notchesY != 0) {
+            scrollAccumulatorY -= notchesY
+            streamClient?.sendVerticalScroll(notchesY)
+        }
+        val notchesX = scrollAccumulatorX.toInt().coerceIn(-3, 3)
+        if (notchesX != 0) {
+            scrollAccumulatorX -= notchesX
+            streamClient?.sendHorizontalScroll(notchesX)
+        }
+    }
     private fun controllerSide(event:MotionEvent):Int{val name=event.device?.name?.lowercase().orEmpty();return when{ name.contains("left")->-1;name.contains("right")->1;else->0 }}
     private fun readTrigger(event:MotionEvent,preferred:Int,fallback:Int,left:Boolean):Int{
         var axis=preferred;var range=event.device?.getMotionRange(axis,InputDevice.SOURCE_JOYSTICK)?:event.device?.getMotionRange(axis,InputDevice.SOURCE_GAMEPAD)
@@ -658,7 +721,7 @@ class MainActivity : Activity() {
     private fun stopActiveStream(){
         NovaLinkLog.add("stopping stream")
         streamGeneration++
-        flushMousePosition();mainHandler.removeCallbacks(mouseMoveRunnable);mouseMovePending=false
+        flushMousePosition();mouseMovePending=false
         mainHandler.removeCallbacks(menuLongPressRunnable);menuButtonDown=false;sessionMenuOpen=false
         currentStreamStarter=null;pendingStreamStart=null
         if(mouseLeftButtonDown)streamClient?.sendMouseButton(1,false);mouseLeftButtonDown=false
@@ -829,7 +892,9 @@ class MainActivity : Activity() {
                     return true
                 }
             }
-            if(event.actionMasked==MotionEvent.ACTION_SCROLL){val v=(event.getAxisValue(MotionEvent.AXIS_VSCROLL)*120f).toInt();val h=(event.getAxisValue(MotionEvent.AXIS_HSCROLL)*120f).toInt();if(v!=0)streamClient?.sendVerticalScroll(v);if(h!=0)streamClient?.sendHorizontalScroll(h);return true}
+            // One axis unit is one wheel notch. Scaling by 120 here as well turned every
+            // notch into 120 notches; the 120-unit factor belongs in the native send only.
+            if(event.actionMasked==MotionEvent.ACTION_SCROLL){val v=Math.round(event.getAxisValue(MotionEvent.AXIS_VSCROLL));val h=Math.round(event.getAxisValue(MotionEvent.AXIS_HSCROLL));if(v!=0)streamClient?.sendVerticalScroll(v);if(h!=0)streamClient?.sendHorizontalScroll(h);return true}
         }
         return super.dispatchGenericMotionEvent(event)
     }
@@ -904,7 +969,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         stopDiscovery()
-        mainHandler.removeCallbacks(mouseMoveRunnable);mainHandler.removeCallbacks(menuLongPressRunnable)
+        mainHandler.removeCallbacks(menuLongPressRunnable)
         streamClient?.stop();streamClient=null
         discoveryExecutor.shutdownNow();networkExecutor.shutdownNow();desktopLaunchExecutor.shutdownNow();sessionControlExecutor.shutdownNow()
         if (::webView.isInitialized) webView.destroy()

@@ -294,11 +294,17 @@ class NovaStreamRtspClient(
         sendControl(0x0307, byteArrayOf(0))
     }
 
+    // Cipher.getInstance is a provider lookup and dominated the cost of a small input
+    // packet; reuse the instance and key material across sends.
+    private var controlCipher: javax.crypto.Cipher? = null
+    private var controlKeySpec: javax.crypto.spec.SecretKeySpec? = null
     private fun sendControl(type:Int,payload:ByteArray,channel:Int=0):Boolean=synchronized(controlSendLock){
         val handle=enetHandle;if(handle==0L)return@synchronized false
         val plain=ByteBuffer.allocate(4+payload.size).order(ByteOrder.LITTLE_ENDIAN).putShort(type.toShort()).putShort(payload.size.toShort()).put(payload).array()
         val sequence=controlSequence++;val iv=ByteArray(12);ByteBuffer.wrap(iv).order(ByteOrder.LITTLE_ENDIAN).putInt(sequence);iv[10]='C'.code.toByte();iv[11]='C'.code.toByte()
-        val cipher=javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");cipher.init(javax.crypto.Cipher.ENCRYPT_MODE,javax.crypto.spec.SecretKeySpec(riKey,"AES"),javax.crypto.spec.GCMParameterSpec(128,iv))
+        val cipher=controlCipher?:javax.crypto.Cipher.getInstance("AES/GCM/NoPadding").also{controlCipher=it}
+        val keySpec=controlKeySpec?:javax.crypto.spec.SecretKeySpec(riKey,"AES").also{controlKeySpec=it}
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE,keySpec,javax.crypto.spec.GCMParameterSpec(128,iv))
         val sealed=cipher.doFinal(plain);val cipherText=sealed.copyOfRange(0,sealed.size-16);val tag=sealed.copyOfRange(sealed.size-16,sealed.size)
         val packet=ByteBuffer.allocate(8+16+cipherText.size).order(ByteOrder.LITTLE_ENDIAN).putShort(1).putShort((4+16+cipherText.size).toShort()).putInt(sequence).put(tag).put(cipherText).array()
         NovaStreamEnet.nativeSend(handle,packet,channel,true)
