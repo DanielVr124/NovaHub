@@ -114,6 +114,7 @@ class PhoneMirrorClient(
     private var worker: Thread? = null
     private var kadb: Kadb? = null
     private var shell: AdbShellStream? = null
+    private var shellThread: Thread? = null
     private var video: AdbStream? = null
     private var decoder: MediaCodec? = null
     private var codecConfig: ByteArray? = null
@@ -139,6 +140,9 @@ class PhoneMirrorClient(
         runCatching { shell?.close() }
         runCatching { kadb?.close() }
         worker?.interrupt()
+        // Kadb's reader parks on a shared message queue, where closing the socket
+        // is not enough to wake the thread that drains the helper's output.
+        shellThread?.interrupt()
     }
 
     private fun runSession() {
@@ -172,10 +176,10 @@ class PhoneMirrorClient(
 
             val shellStream = connection.openShell(command)
             shell = shellStream
-            Thread({ drainShell(shellStream) }, "novalink-phone-shell").apply {
-                isDaemon = true
-                start()
-            }
+            val shellDrain = Thread({ drainShell(shellStream) }, "novalink-phone-shell")
+            shellDrain.isDaemon = true
+            shellThread = shellDrain
+            shellDrain.start()
 
             onState("starting", "Waiting for the phone's screen encoder…")
             val videoStream = openVideo(connection, scidHex)
@@ -296,8 +300,14 @@ class PhoneMirrorClient(
         if (sps == null) format.setByteBuffer("csd-0", ByteBuffer.wrap(config))
 
         val codec = MediaCodec.createDecoderByType(MIME_TYPE)
-        codec.configure(format, surface, null, 0)
-        codec.start()
+        try {
+            codec.configure(format, surface, null, 0)
+            codec.start()
+        } catch (t: Throwable) {
+            // Never leak a half-configured decoder: they are a scarce global resource.
+            runCatching { codec.release() }
+            throw t
+        }
         decoder = codec
         NovaLinkLog.add("phone mirror: decoder ready ${videoWidth}x$videoHeight")
     }
@@ -352,9 +362,11 @@ class PhoneMirrorClient(
                 val packet = shellStream.read()
                 when (packet.id) {
                     AdbShellPacketV2.ID_EXIT -> {
-                        val code = String(packet.payload, Charsets.UTF_8).trim()
-                        NovaLinkLog.add("phone mirror: phone-side helper exited ($code)")
-                        if (shellFailure == null) shellFailure = "the phone-side helper exited ($code)"
+                        // Kadb's shell-v2 exit packet carries the status as one raw
+                        // byte, so decoding it as text produced a control character.
+                        val status = packet.payload.firstOrNull()?.toInt()?.and(0xff) ?: -1
+                        NovaLinkLog.add("phone mirror: phone-side helper exited (status $status)")
+                        if (shellFailure == null) shellFailure = "the phone-side helper exited (status $status)"
                         return
                     }
                     AdbShellPacketV2.ID_STDOUT, AdbShellPacketV2.ID_STDERR -> Unit
@@ -385,6 +397,8 @@ class PhoneMirrorClient(
             t is UnknownHostException -> "Could not resolve $host. Check the phone's address."
             t is ConnectException || t is SocketTimeoutException ->
                 "Could not reach $host:$port. Turn on Wireless debugging and confirm the connect port."
+            t is java.io.EOFException ->
+                "The phone closed the screen stream. Keep its screen on and unlocked, then try again."
             message.contains("Connection failed", ignoreCase = true) ->
                 "The phone refused the adb connection. Confirm Wireless debugging is on and allow NovaLink on the phone."
             message.contains("AUTH", ignoreCase = true) ||

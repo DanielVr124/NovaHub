@@ -153,6 +153,9 @@ class MainActivity : Activity() {
         // Phone mirroring renders to its own SurfaceView above the web UI. It stays a
         // corner picture-in-picture during desktop streaming and can fill the panel.
         phoneSurfaceView = SurfaceView(this)
+        // Composite above the desktop SurfaceView but still below the window, so the
+        // picture-in-picture is visible over a live stream and its buttons stay on top.
+        phoneSurfaceView.setZOrderMediaOverlay(true)
         phoneSurfaceView.holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(holder: SurfaceHolder) {
                 val begin = pendingPhoneStart
@@ -161,13 +164,18 @@ class MainActivity : Activity() {
             }
             override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) { }
             override fun surfaceDestroyed(holder: SurfaceHolder) {
-                if (phoneClient != null) NovaLinkLog.add("phone mirror surface destroyed; stopping the mirror")
+                // stopPhoneMirror() hides this overlay, which destroys the surface
+                // again; only a running session is worth acting on.
+                if (phoneClient == null) return
+                NovaLinkLog.add("phone mirror surface destroyed; stopping the mirror")
                 stopPhoneMirror()
             }
         })
         phoneOverlay = FrameLayout(this).apply {
             visibility = android.view.View.GONE
             setBackgroundColor(Color.rgb(4, 7, 16))
+            // Swallow taps that miss a button so they cannot reach the page underneath.
+            setOnTouchListener { _, _ -> true }
             addView(phoneSurfaceView, FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
             ))
@@ -870,26 +878,36 @@ class MainActivity : Activity() {
     /** Sizes the phone view: a bottom-right picture-in-picture, or the whole panel. */
     private fun applyPhoneOverlayLayout() {
         if (!::phoneOverlay.isInitialized) return
-        phoneOverlay.layoutParams = if (phoneMirrorFullscreen) {
-            FrameLayout.LayoutParams(
+        val metrics = resources.displayMetrics
+        if (phoneMirrorFullscreen) {
+            phoneOverlay.layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
             )
+            // Letterbox the picture instead of stretching it to the panel's shape.
+            val (width, height) = fittedVideoSize(metrics.widthPixels, metrics.heightPixels)
+            phoneSurfaceView.layoutParams = FrameLayout.LayoutParams(width, height, Gravity.CENTER)
         } else {
-            val metrics = resources.displayMetrics
             val maxWidth = (metrics.widthPixels * 0.34f).toInt().coerceAtLeast(dp(200))
             val maxHeight = (metrics.heightPixels * 0.52f).toInt().coerceAtLeast(dp(120))
-            val aspectKnown = phoneVideoWidth > 0 && phoneVideoHeight > 0
-            var width = maxWidth
-            var height = if (aspectKnown) (width.toLong() * phoneVideoHeight / phoneVideoWidth).toInt() else width * 9 / 16
-            if (height > maxHeight) {
-                height = maxHeight
-                width = if (aspectKnown) (height.toLong() * phoneVideoWidth / phoneVideoHeight).toInt() else height * 16 / 9
-            }
-            FrameLayout.LayoutParams(width, height, Gravity.BOTTOM or Gravity.END).apply {
+            val (width, height) = fittedVideoSize(maxWidth, maxHeight)
+            phoneOverlay.layoutParams = FrameLayout.LayoutParams(width, height, Gravity.BOTTOM or Gravity.END).apply {
                 setMargins(dp(12), dp(12), dp(12), dp(12))
             }
+            phoneSurfaceView.layoutParams = FrameLayout.LayoutParams(width, height)
         }
         phoneFullscreenButton.text = if (phoneMirrorFullscreen) "\u2921" else "\u2922"
+    }
+
+    /** Largest size that keeps the phone's aspect ratio inside the given box. */
+    private fun fittedVideoSize(maxWidth: Int, maxHeight: Int): Pair<Int, Int> {
+        val aspectKnown = phoneVideoWidth > 0 && phoneVideoHeight > 0
+        var width = maxWidth
+        var height = if (aspectKnown) (width.toLong() * phoneVideoHeight / phoneVideoWidth).toInt() else width * 9 / 16
+        if (height > maxHeight) {
+            height = maxHeight
+            width = if (aspectKnown) (height.toLong() * phoneVideoWidth / phoneVideoHeight).toInt() else height * 16 / 9
+        }
+        return width.coerceAtLeast(1) to height.coerceAtLeast(1)
     }
 
     private fun startPhoneMirror(host: String, port: Int, maxSize: Int) {
@@ -904,17 +922,18 @@ class MainActivity : Activity() {
         phoneOverlay.visibility = android.view.View.VISIBLE
         applyPhoneOverlayLayout()
         val begin = {
+            var created: PhoneMirrorClient? = null
             val client = PhoneMirrorClient(
                 applicationContext, host, port, maxSize, phoneSurfaceView.holder.surface,
                 onState = { state, message ->
                     NovaLinkLog.add("phone mirror: $message")
                     mainHandler.post {
                         if (!::webView.isInitialized) return@post
-                        if (state == "error") {
-                            val failed = phoneClient
+                        // A superseded session must not tear down a newer mirror.
+                        if (state == "error" && phoneClient === created) {
                             phoneClient = null
                             phoneOverlay.visibility = android.view.View.GONE
-                            runCatching { failed?.stop() }
+                            runCatching { client.stop() }
                         }
                         webView.evaluateJavascript(
                             "window.novaLinkPhoneState && window.novaLinkPhoneState(" +
@@ -930,6 +949,7 @@ class MainActivity : Activity() {
                     }
                 }
             )
+            created = client
             phoneClient = client
             client.start()
         }
