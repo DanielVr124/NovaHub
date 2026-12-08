@@ -20,6 +20,22 @@ The native Moonlight core is configured to use
 - License: Apache License 2.0.
 - The upstream license is included in the Mbed TLS source fetched at build time.
 
+## scrcpy server
+
+Phone screen mirroring runs the
+[scrcpy](https://github.com/Genymobile/scrcpy) server jar (`scrcpy-server-v5.0.1`,
+shipped as `app/src/main/assets/scrcpy-server.jar`) on the phone through adb.
+
+- License: Apache License 2.0.
+- The jar is pushed from the APK to `/data/local/tmp` at runtime and is not modified.
+
+## Kadb
+
+Wireless-debugging pairing and transport use
+[Kadb](https://github.com/flyfishxu/Kadb) (`com.flyfishxu:kadb-android:1.2.1`).
+
+- License: Apache License 2.0.
+
 ## Existing ENet experiment
 
 The legacy NovaStream JNI transport currently uses

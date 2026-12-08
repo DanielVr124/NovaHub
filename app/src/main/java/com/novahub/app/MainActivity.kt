@@ -37,6 +37,16 @@ class MainActivity : Activity() {
     private lateinit var webView: WebView
     private lateinit var rootLayout: FrameLayout
     private lateinit var streamSurfaceView: SurfaceView
+    private lateinit var phoneOverlay: FrameLayout
+    private lateinit var phoneSurfaceView: SurfaceView
+    private lateinit var phoneStopButton: TextView
+    private lateinit var phoneFullscreenButton: TextView
+    private var phoneClient: PhoneMirrorClient? = null
+    private var pendingPhoneStart: (() -> Unit)? = null
+    private var phoneVideoWidth = 0
+    private var phoneVideoHeight = 0
+    private var phoneMirrorFullscreen = false
+    private val phoneExecutor = Executors.newSingleThreadExecutor()
     private lateinit var inputDiagnosticsOverlay: TextView
     // Identifies the current stream so a superseded client cannot tear down a live one.
     @Volatile private var streamGeneration = 0
@@ -137,6 +147,54 @@ class MainActivity : Activity() {
         }
         rootLayout.addView(streamSurfaceView)
         rootLayout.addView(webView, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+
+        // Phone mirroring renders to its own SurfaceView above the web UI. It stays a
+        // corner picture-in-picture during desktop streaming and can fill the panel.
+        phoneSurfaceView = SurfaceView(this)
+        phoneSurfaceView.holder.addCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) {
+                val begin = pendingPhoneStart
+                pendingPhoneStart = null
+                begin?.invoke()
+            }
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) { }
+            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                if (phoneClient != null) NovaLinkLog.add("phone mirror surface destroyed; stopping the mirror")
+                stopPhoneMirror()
+            }
+        })
+        phoneOverlay = FrameLayout(this).apply {
+            visibility = android.view.View.GONE
+            setBackgroundColor(Color.rgb(4, 7, 16))
+            addView(phoneSurfaceView, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+            ))
+        }
+        phoneFullscreenButton = TextView(this).apply {
+            text = "\u2922"
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            textSize = 17f
+            setBackgroundColor(Color.argb(185, 12, 20, 38))
+            setOnClickListener { setPhoneMirrorFullscreen(!phoneMirrorFullscreen) }
+        }
+        phoneStopButton = TextView(this).apply {
+            text = "\u2715"
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            textSize = 17f
+            setBackgroundColor(Color.argb(185, 96, 18, 32))
+            setOnClickListener { stopPhoneMirror() }
+        }
+        phoneOverlay.addView(phoneFullscreenButton, FrameLayout.LayoutParams(
+            dp(40), dp(40), Gravity.TOP or Gravity.END
+        ).apply { setMargins(0, dp(8), dp(56), 0) })
+        phoneOverlay.addView(phoneStopButton, FrameLayout.LayoutParams(
+            dp(40), dp(40), Gravity.TOP or Gravity.END
+        ).apply { setMargins(0, dp(8), dp(8), 0) })
+        rootLayout.addView(phoneOverlay, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
         ))
         // Mirror every log line into the page so the Quest UI can show it live.
@@ -510,6 +568,56 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface fun stopStream() { runOnUiThread { stopActiveStream() } }
+
+        @JavascriptInterface fun pairPhone(host: String, port: Int, code: String) {
+            val cleanHost = host.trim()
+            val cleanCode = code.trim()
+            if (cleanHost.isBlank() || cleanHost.length > 253 || port !in 1..65535 || !cleanCode.matches(Regex("\\d{6}"))) {
+                NovaLinkLog.add("phone pairing rejected: invalid address, port or code")
+                mainHandler.post {
+                    if (::webView.isInitialized) webView.evaluateJavascript(
+                        "window.novaLinkPhonePairState && window.novaLinkPhonePairState(false," +
+                            JSONObject.quote("Enter the phone's address, pairing port and 6-digit code.") + ")", null
+                    )
+                }
+                return
+            }
+            NovaLinkLog.add("phone pairing requested: $cleanHost pairingPort=$port")
+            phoneExecutor.execute {
+                val result = try {
+                    PhoneMirrorClient.pair(applicationContext, cleanHost, port, cleanCode)
+                    JSONObject().put("ok", true)
+                        .put("message", "Paired with $cleanHost. Now enter the Wireless debugging connect port and start mirroring.")
+                } catch (t: Throwable) {
+                    NovaLinkLog.error("phone pairing failed", t)
+                    JSONObject().put("ok", false)
+                        .put("message", t.message ?: "Pairing with the phone failed.")
+                }
+                mainHandler.post {
+                    if (::webView.isInitialized) webView.evaluateJavascript(
+                        "window.novaLinkPhonePairState && window.novaLinkPhonePairState(" +
+                            result.optBoolean("ok") + "," + JSONObject.quote(result.optString("message")) + ")", null
+                    )
+                }
+            }
+        }
+
+        @JavascriptInterface fun startPhoneMirror(host: String, port: Int, maxSize: Int) {
+            val cleanHost = host.trim()
+            if (cleanHost.isBlank() || cleanHost.length > 253 || port !in 1..65535) {
+                NovaLinkLog.add("phone mirror rejected: invalid address or connect port")
+                return
+            }
+            runOnUiThread {
+                this@MainActivity.startPhoneMirror(cleanHost, port, if (maxSize >= 1920) 1920 else 1280)
+            }
+        }
+
+        @JavascriptInterface fun stopPhoneMirror() { runOnUiThread { this@MainActivity.stopPhoneMirror() } }
+
+        @JavascriptInterface fun setPhoneMirrorFullscreen(fullscreen: Boolean) {
+            runOnUiThread { this@MainActivity.setPhoneMirrorFullscreen(fullscreen) }
+        }
         @JavascriptInterface fun closeSessionMenu() {
             runOnUiThread {
                 sessionMenuOpen = false
@@ -759,6 +867,92 @@ class MainActivity : Activity() {
             }
         }
     }
+    /** Sizes the phone view: a bottom-right picture-in-picture, or the whole panel. */
+    private fun applyPhoneOverlayLayout() {
+        if (!::phoneOverlay.isInitialized) return
+        phoneOverlay.layoutParams = if (phoneMirrorFullscreen) {
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        } else {
+            val metrics = resources.displayMetrics
+            val maxWidth = (metrics.widthPixels * 0.34f).toInt().coerceAtLeast(dp(200))
+            val maxHeight = (metrics.heightPixels * 0.52f).toInt().coerceAtLeast(dp(120))
+            val aspectKnown = phoneVideoWidth > 0 && phoneVideoHeight > 0
+            var width = maxWidth
+            var height = if (aspectKnown) (width.toLong() * phoneVideoHeight / phoneVideoWidth).toInt() else width * 9 / 16
+            if (height > maxHeight) {
+                height = maxHeight
+                width = if (aspectKnown) (height.toLong() * phoneVideoWidth / phoneVideoHeight).toInt() else height * 16 / 9
+            }
+            FrameLayout.LayoutParams(width, height, Gravity.BOTTOM or Gravity.END).apply {
+                setMargins(dp(12), dp(12), dp(12), dp(12))
+            }
+        }
+        phoneFullscreenButton.text = if (phoneMirrorFullscreen) "\u2921" else "\u2922"
+    }
+
+    private fun startPhoneMirror(host: String, port: Int, maxSize: Int) {
+        if (phoneClient != null) {
+            NovaLinkLog.add("phone mirror ignored: one is already running")
+            return
+        }
+        NovaLinkLog.add("phone mirror requested: $host connectPort=$port max=$maxSize")
+        phoneVideoWidth = 0
+        phoneVideoHeight = 0
+        phoneMirrorFullscreen = false
+        phoneOverlay.visibility = android.view.View.VISIBLE
+        applyPhoneOverlayLayout()
+        val begin = {
+            val client = PhoneMirrorClient(
+                applicationContext, host, port, maxSize, phoneSurfaceView.holder.surface,
+                onState = { state, message ->
+                    NovaLinkLog.add("phone mirror: $message")
+                    mainHandler.post {
+                        if (!::webView.isInitialized) return@post
+                        if (state == "error") {
+                            val failed = phoneClient
+                            phoneClient = null
+                            phoneOverlay.visibility = android.view.View.GONE
+                            runCatching { failed?.stop() }
+                        }
+                        webView.evaluateJavascript(
+                            "window.novaLinkPhoneState && window.novaLinkPhoneState(" +
+                                JSONObject.quote(state) + "," + JSONObject.quote(message) + ")", null
+                        )
+                    }
+                },
+                onVideoSize = { width, height ->
+                    mainHandler.post {
+                        phoneVideoWidth = width
+                        phoneVideoHeight = height
+                        applyPhoneOverlayLayout()
+                    }
+                }
+            )
+            phoneClient = client
+            client.start()
+        }
+        if (phoneSurfaceView.holder.surface.isValid) begin() else pendingPhoneStart = begin
+    }
+
+    private fun stopPhoneMirror() {
+        val client = phoneClient
+        phoneClient = null
+        pendingPhoneStart = null
+        runCatching { client?.stop() }
+        if (::phoneOverlay.isInitialized) phoneOverlay.visibility = android.view.View.GONE
+        NovaLinkLog.add("phone mirror stopped")
+        if (::webView.isInitialized) webView.evaluateJavascript(
+            "window.novaLinkPhoneState && window.novaLinkPhoneState('stopped','Phone mirror stopped.')", null
+        )
+    }
+
+    private fun setPhoneMirrorFullscreen(fullscreen: Boolean) {
+        phoneMirrorFullscreen = fullscreen
+        applyPhoneOverlayLayout()
+    }
+
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun recordInputDiagnostic(message: String) {
@@ -911,6 +1105,15 @@ class MainActivity : Activity() {
         if (sessionMenuOpen && streamClient != null && streamSurfaceView.visibility == android.view.View.VISIBLE) {
             return super.dispatchTouchEvent(event)
         }
+        // The phone picture-in-picture sits above the desktop stream. A tap on its
+        // close or expand control must not also become a click on the PC desktop.
+        if (phoneClient != null && ::phoneOverlay.isInitialized &&
+            phoneOverlay.visibility == android.view.View.VISIBLE &&
+            event.x >= phoneOverlay.left && event.x <= phoneOverlay.right &&
+            event.y >= phoneOverlay.top && event.y <= phoneOverlay.bottom
+        ) {
+            return super.dispatchTouchEvent(event)
+        }
         if (streamClient != null && streamSurfaceView.visibility == android.view.View.VISIBLE) {
             if (gamepadMode) return true
             run {
@@ -971,7 +1174,8 @@ class MainActivity : Activity() {
         stopDiscovery()
         mainHandler.removeCallbacks(menuLongPressRunnable)
         streamClient?.stop();streamClient=null
-        discoveryExecutor.shutdownNow();networkExecutor.shutdownNow();desktopLaunchExecutor.shutdownNow();sessionControlExecutor.shutdownNow()
+        stopPhoneMirror()
+        discoveryExecutor.shutdownNow();networkExecutor.shutdownNow();desktopLaunchExecutor.shutdownNow();sessionControlExecutor.shutdownNow();phoneExecutor.shutdownNow()
         if (::webView.isInitialized) webView.destroy()
         super.onDestroy()
     }
