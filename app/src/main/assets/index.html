@@ -222,8 +222,8 @@ const DIAG_THERMAL=["nominal","light","moderate","severe","critical","emergency"
 function toneCeiling(value,greenMax,yellowMax){return value<=greenMax?"g":value<=yellowMax?"y":"r"}
 function toneFloor(value,greenMin,yellowMin){return value>=greenMin?"g":value>=yellowMin?"y":"r"}
 function diagSet(id,text,tone){const el=$(id);if(!el)return;el.textContent=text;el.className="diag-v "+tone}
-function diagFpsText(d){const render=Math.round(d.renderFps||0),decode=Math.round(d.decodeFps||0);if(!render&&!decode)return "-- fps";return render===decode?decode+" fps":render+"/"+decode+" fps"}
-function diagFpsTone(d){const render=d.renderFps||0,decode=d.decodeFps||0;if(!render&&!decode)return "n";const ratio=render>0?decode/render:1;return ratio>=0.95?"g":ratio>=0.84?"y":"r"}
+function diagFpsText(d){const render=Math.round(d.renderFps||0),decode=Math.round(d.decodeFps||0);return render===decode?decode+" fps":render+"/"+decode+" fps"}
+function diagFpsTone(d){const render=d.renderFps||0,decode=d.decodeFps||0;if(!render&&!decode)return Number(d.fps)>0?"r":"n";const ratio=render>0?decode/render:1;return ratio>=0.95?"g":ratio>=0.84?"y":"r"}
 function diagLossText(v){if(typeof v!=="number"||!isFinite(v))return "--%";if(v<=0)return "0%";return v<0.05?"<0.1%":v.toFixed(1)+"%"}
 function diagRenderTone(d){const target=Number(d.fps)||0;if(!target)return "n";return toneFloor(Number(d.renderFps)||0,target*0.95,target*0.85)}
 function diagBattery(value,tone){const cell=$("diagBatteryCell");if(cell)cell.className="diag-v "+tone;const out=$("diagBattery");if(out)out.textContent=value}
