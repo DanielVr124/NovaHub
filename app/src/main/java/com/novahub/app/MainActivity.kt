@@ -746,19 +746,20 @@ class MainActivity : Activity() {
         // Controller buttons that reach the app while streaming are recorded, so a
         // binding that never fires shows up as a missing key in the diagnostics log.
         if (streamClient != null && event.action == KeyEvent.ACTION_DOWN &&
-            (event.keyCode == KeyEvent.KEYCODE_MENU || event.keyCode == KeyEvent.KEYCODE_BUTTON_START ||
+            (event.keyCode == KeyEvent.KEYCODE_MENU || event.keyCode == KeyEvent.KEYCODE_BACK ||
+                event.keyCode == KeyEvent.KEYCODE_BUTTON_START ||
                 event.keyCode in KeyEvent.KEYCODE_BUTTON_A..KeyEvent.KEYCODE_BUTTON_MODE)
         ) {
-            NovaLinkLog.add(
-                "key: " + KeyEvent.keyCodeToString(event.keyCode) +
-                    " source=0x" + event.source.toString(16) +
-                    " device=" + (event.device?.name ?: "?")
-            )
+            NovaLinkLog.add("key: " + KeyEvent.keyCodeToString(event.keyCode))
         }
-        // Y is reserved for NovaLink's in-session menu in either input mode.
+        // Quest reports the left controller's Y button as KEYCODE_BACK rather than
+        // BUTTON_Y. Both toggle the in-session drawer, and neither may end the stream:
+        // passed through to onBackPressed a Y press used to tear the session down.
         if (streamClient != null && streamSurfaceView.visibility == android.view.View.VISIBLE &&
-            event.keyCode == KeyEvent.KEYCODE_BUTTON_Y) {
-            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) toggleSessionMenu("Y button")
+            (event.keyCode == KeyEvent.KEYCODE_BUTTON_Y || event.keyCode == KeyEvent.KEYCODE_BACK)) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                toggleSessionMenu(if (event.keyCode == KeyEvent.KEYCODE_BUTTON_Y) "Y button" else "Y (reported as BACK)")
+            }
             return true
         }
         if (sessionMenuOpen && streamClient != null && streamSurfaceView.visibility == android.view.View.VISIBLE) {
@@ -799,7 +800,9 @@ class MainActivity : Activity() {
             if(event.keyCode==KeyEvent.KEYCODE_BUTTON_L2){leftTrigger=if(event.action==KeyEvent.ACTION_DOWN)255 else 0;sendGamepadState();return true}
             if(event.keyCode==KeyEvent.KEYCODE_BUTTON_R2){rightTrigger=if(event.action==KeyEvent.ACTION_DOWN)255 else 0;sendGamepadState();return true}
             val flag=GameStreamInput.androidButtonFlag(event.keyCode);if(flag!=0){gamepadButtons=if(event.action==KeyEvent.ACTION_DOWN)gamepadButtons or flag else gamepadButtons and flag.inv();sendGamepadState()};return true}
-        if(streamClient!=null&&streamSurfaceView.visibility==android.view.View.VISIBLE&&!gamepadMode&&(event.keyCode==KeyEvent.KEYCODE_BUTTON_B||event.keyCode==KeyEvent.KEYCODE_BACK)){
+        // Right click stays on the right controller's B only. BACK is Quest's report of
+        // the left controller's Y button, which now toggles the in-session menu.
+        if(streamClient!=null&&streamSurfaceView.visibility==android.view.View.VISIBLE&&!gamepadMode&&event.keyCode==KeyEvent.KEYCODE_BUTTON_B){
             when(event.action){KeyEvent.ACTION_DOWN->{if(event.repeatCount==0&&!mouseRightButtonDown){streamClient?.sendMouseButton(2,true);mouseRightButtonDown=true}};KeyEvent.ACTION_UP->{if(mouseRightButtonDown){streamClient?.sendMouseButton(2,false);mouseRightButtonDown=false}}}
             return true
         }
@@ -924,6 +927,8 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Android API 33")
     override fun onBackPressed() {
+        // Safety net: back closes the drawer before it can ever end a stream.
+        if (sessionMenuOpen) { toggleSessionMenu("system back"); return }
         if (streamClient != null || streamSurfaceView.visibility == android.view.View.VISIBLE) { stopActiveStream(); return }
         super.onBackPressed()
     }

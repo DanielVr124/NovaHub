@@ -12,7 +12,8 @@ import java.util.Locale
  * The newest [MAX_LINES] entries are retained; older ones are discarded.
  */
 internal object NovaLinkLog {
-    private const val MAX_LINES = 500
+    private const val MAX_LINES = 200
+    private const val MAX_LINE_LENGTH = 160
     private val buffer = ArrayDeque<String>()
     private val format = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
 
@@ -21,17 +22,18 @@ internal object NovaLinkLog {
     var sink: ((String) -> Unit)? = null
 
     fun add(message: String) {
-        val line = format.format(Date()) + "  " + message
+        val trimmed = if (message.length > MAX_LINE_LENGTH) message.take(MAX_LINE_LENGTH) + "…" else message
+        val line = format.format(Date()) + "  " + trimmed
         synchronized(buffer) {
             buffer.addLast(line)
             while (buffer.size > MAX_LINES) buffer.removeFirst()
         }
-        Log.i("NovaLink", message)
+        Log.i("NovaLink", trimmed)
         sink?.invoke(line)
     }
 
     fun error(message: String, cause: Throwable? = null) {
-        val detail = cause?.let { ": " + (it.message ?: it.javaClass.simpleName) }.orEmpty()
+        val detail = cause?.let { ": " + (it.message ?: it.javaClass.simpleName) }.orEmpty().take(200)
         add("ERROR " + message + detail)
         if (cause != null) Log.e("NovaLink", message, cause)
     }

@@ -246,8 +246,12 @@ internal class NovaStreamMoonlightClient(
                     }
                     if (videoOutputFrames % 30L == 0L) onStats(videoOutputFrames, decodedBytes)
                 }
-                index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED ->
-                    onStatus("Video decoder output format: " + codec.outputFormat.toString())
+                index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                    val format = codec.outputFormat
+                    val w = runCatching { format.getInteger("width") }.getOrDefault(0)
+                    val h = runCatching { format.getInteger("height") }.getOrDefault(0)
+                    onStatus("Video decoder output: " + if (w > 0 && h > 0) w.toString() + "×" + h else "configured")
+                }
                 index == MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED -> { }
                 else -> break
             }
