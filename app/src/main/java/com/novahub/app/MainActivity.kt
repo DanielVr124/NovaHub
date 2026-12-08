@@ -9,9 +9,11 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.URI
+import android.os.BatteryManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -91,6 +93,18 @@ class MainActivity : Activity() {
     private val desktopLaunchExecutor = Executors.newSingleThreadExecutor()
     private val sessionControlExecutor = Executors.newSingleThreadExecutor()
     private val activeRemoteSessions = ConcurrentHashMap<String, Pair<Int, Int>>()
+
+    // In-session diagnostics overlay: Android reports battery and thermal state, the
+    // Moonlight client reports stream rates. One sample per second while streaming.
+    private val batteryManager by lazy { getSystemService(Context.BATTERY_SERVICE) as BatteryManager }
+    private val powerManager by lazy { getSystemService(Context.POWER_SERVICE) as PowerManager }
+    private val diagnosticsTicker = object : Runnable {
+        override fun run() {
+            val client = streamClient ?: return
+            pushStreamDiagnostics(client.sampleMetrics())
+            mainHandler.postDelayed(this, 1000L)
+        }
+    }
 
     @Suppress("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -536,6 +550,7 @@ class MainActivity : Activity() {
                                         // or decoder failure. Stop it before dropping the client ref.
                                         streamClient?.stop()
                                         streamClient = null
+                                        stopDiagnosticsTicker()
                                         gamepadMode = false
                                         sessionMenuOpen = false
                                         streamSurfaceView.visibility = android.view.View.GONE
@@ -557,10 +572,12 @@ class MainActivity : Activity() {
                         )
                         streamClient = client
                         client.start()
+                        startDiagnosticsTicker()
                     } catch (e: Throwable) {
                         // A missing or unloadable .so surfaces as an Error, which would
                         // otherwise crash the UI thread instead of reporting the cause.
                         NovaLinkLog.error("stream start failed", e)
+                        stopDiagnosticsTicker()
                         sessionMenuOpen = false
                         streamSurfaceView.visibility = android.view.View.GONE
                         webView.visibility = android.view.View.VISIBLE
@@ -724,6 +741,20 @@ class MainActivity : Activity() {
             }
         }
 
+        /** Copies the diagnostics report the overlay builds on a long press. */
+        @JavascriptInterface fun copyDiagnosticsReport(text: String): Boolean {
+            val clean = text.trim()
+            if (clean.isEmpty() || clean.length > 20_000) return false
+            return try {
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("NovaLink diagnostics", clean))
+                true
+            } catch (e: Exception) {
+                NovaLinkLog.error("diagnostics clipboard unavailable", e)
+                false
+            }
+        }
+
         @JavascriptInterface fun checkSunshine(host: String, port: Int) {
             val cleanHost = host.trim()
             if (cleanHost.isBlank() || cleanHost.length > 253 || port !in 1..65535) return
@@ -737,6 +768,54 @@ class MainActivity : Activity() {
                 }
             }
         }
+    }
+
+    private fun startDiagnosticsTicker() {
+        mainHandler.removeCallbacks(diagnosticsTicker)
+        mainHandler.postDelayed(diagnosticsTicker, 700L)
+    }
+
+    private fun stopDiagnosticsTicker() {
+        mainHandler.removeCallbacks(diagnosticsTicker)
+        if (::webView.isInitialized) webView.evaluateJavascript(
+            "window.novaLinkOnStreamDiagnostics && window.novaLinkOnStreamDiagnostics({streaming:false})", null
+        )
+    }
+
+    /** Headset battery percentage, or -1 when Android does not report it. */
+    private fun batteryPercent(): Int = try {
+        batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).coerceIn(0, 100)
+    } catch (_: Exception) { -1 }
+
+    /** Android thermal status: 0 nominal, 1 light, 2 moderate, 3+ severe or worse. */
+    private fun thermalStatus(): Int = try {
+        if (android.os.Build.VERSION.SDK_INT >= 29) powerManager.currentThermalStatus else 0
+    } catch (_: Exception) { 0 }
+
+    /**
+     * Pushes one diagnostics sample to the session menu. Latency is the only
+     * estimate: half the measured round trip plus one frame interval at the
+     * negotiated frame rate. Every other field is a measurement.
+     */
+    private fun pushStreamDiagnostics(metrics: StreamMetrics) {
+        val rtt = metrics.rttMs
+        val frameMs = 1000.0 / metrics.fps.coerceAtLeast(1)
+        val payload = JSONObject()
+            .put("streaming", true)
+            .put("width", metrics.width)
+            .put("height", metrics.height)
+            .put("fps", metrics.fps)
+            .put("renderFps", metrics.renderFps.toDouble())
+            .put("decodeFps", metrics.decodeFps.toDouble())
+            .put("bitrateMbps", metrics.bitrateMbps.toDouble())
+            .put("rttMs", rtt)
+            .put("latencyMs", if (rtt > 0) Math.round(rtt / 2.0 + frameMs) else 0)
+            .put("lossPct", metrics.packetLossPercent.toDouble())
+            .put("battery", batteryPercent())
+            .put("thermal", thermalStatus())
+        if (::webView.isInitialized) webView.evaluateJavascript(
+            "window.novaLinkOnStreamDiagnostics && window.novaLinkOnStreamDiagnostics(" + payload + ")", null
+        )
     }
 
     private fun updateStreamChrome() { /* Stream view intentionally has no on-screen toolbar. */ }
@@ -839,6 +918,7 @@ class MainActivity : Activity() {
         streamGeneration++
         flushMousePosition();mouseMovePending=false
         mainHandler.removeCallbacks(menuLongPressRunnable);menuButtonDown=false;sessionMenuOpen=false
+        stopDiagnosticsTicker()
         currentStreamStarter=null;pendingStreamStart=null
         if(mouseLeftButtonDown)streamClient?.sendMouseButton(1,false);mouseLeftButtonDown=false
         if(mouseRightButtonDown)streamClient?.sendMouseButton(2,false);mouseRightButtonDown=false

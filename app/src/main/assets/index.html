@@ -34,6 +34,22 @@ body.streaming #app,body.streaming .settings-btn,body.streaming .view,body.strea
 .session-action:active{transform:scale(.985);background:#8d72ed22}.session-action .action-icon{width:30px;height:30px;display:grid;place-items:center;border-radius:10px;background:#8c70ec22;color:#c5b5ff;font-size:17px}
 .session-action.danger{border-color:#f07a8b33;color:#ffb6c0;background:#8e33401c}
 .session-menu-foot{margin-top:auto;padding:0 34px 10px 0;color:#8998b9;font-size:11px;line-height:1.6}
+.diag{margin:2px 0 0;max-width:310px;padding:9px 11px;border:1px solid #ffffff1e;border-radius:12px;background:#0a1122e0;font:11px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;color:#cbd5ee;cursor:pointer;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+.diag[data-mode="off"]{padding:5px 10px;background:#0a112299;border-color:#ffffff10}
+.diag:focus-visible{outline:2px solid #9b7bf0aa;outline-offset:2px}
+.diag-row{display:grid;grid-template-columns:6.2em 1.1em 8.4em 1.1em 4.9em;align-items:baseline;white-space:nowrap}
+.diag-v{font-variant-numeric:tabular-nums}.diag-v.g{color:#58d6ad}.diag-v.y{color:#f5c451}.diag-v.r{color:#ff7b8a}.diag-v.n{color:#6f7d9c}
+.diag-sep{color:#59678a;text-align:center}
+.diag-batt{display:none;width:12px;height:7px;margin-right:4px}.diag-batt.on{display:inline-block}.diag-batt.low{color:#ff7b8a}.diag-batt.hot{color:#f5c451}
+.diag-off,.diag-full{display:none}
+.diag-off{font-size:10px;letter-spacing:1.5px;color:#7d8bab}
+.diag[data-mode="off"] .diag-off{display:block}.diag[data-mode="off"] .diag-small{display:none}
+.diag-full{margin-top:8px;padding-top:8px;border-top:1px solid #ffffff14;font-size:10px;line-height:1.7}
+.diag[data-mode="full"] .diag-full{display:block}
+.diag-full div{display:flex;justify-content:space-between;gap:10px;white-space:nowrap;color:#93a1c0}
+.diag-full b{font-weight:600;color:#cfd8ee}.diag-full b.g{color:#58d6ad}.diag-full b.y{color:#f5c451}.diag-full b.r{color:#ff7b8a}.diag-full b.n{color:#6f7d9c}
+.diag-note{margin-top:6px;color:#6f7d9c;font-size:9px;font-weight:400;white-space:normal}
+.diag-flash{font-size:9px;color:#7fe3c0;margin-top:4px}.diag-flash:empty{display:none}
 .keyboard-dock{display:none;max-width:310px;margin-top:3px;padding:12px;border:1px solid #9b82f455;border-radius:14px;background:#0b1225eF}
 .keyboard-dock.open{display:block}.keyboard-dock label{display:block;font-size:12px;color:#c8c4ed;margin-bottom:7px}.keyboard-dock textarea{width:100%;height:48px;resize:none;border:1px solid #ffffff22;border-radius:10px;background:#060c1b;color:#fff;padding:10px;outline:none;font:14px system-ui}.keyboard-dock textarea:focus{border-color:#9a7cf4;box-shadow:0 0 0 2px #8c70ec22}.keyboard-hint{font-size:10px;color:#9ba9c8;margin-top:7px}
 @media(max-height:520px){.session-menu{padding:14px 22px;gap:10px}.session-menu-actions{gap:6px;margin-top:0}.session-action{min-height:44px;padding:8px 12px}.session-menu-foot{padding-bottom:0}}
@@ -63,6 +79,15 @@ body.streaming #app,body.streaming .settings-btn,body.streaming .view,body.strea
   <div class="session-menu-head">
     <div class="session-menu-brand"><div class="session-menu-mark">N</div><div><div class="session-menu-title">NovaLink Session</div><div class="session-menu-sub">In-session controls</div></div></div>
     <button class="btn" id="resumeSessionBtn" aria-label="Close session menu">✕</button>
+  </div>
+  <div class="diag" id="diagOverlay" data-mode="small" role="button" tabindex="0" aria-label="Stream diagnostics. Tap to change size. Hold to copy the report.">
+    <div class="diag-off">··· diagnostics off</div>
+    <div class="diag-small">
+      <div class="diag-row"><span class="diag-v n" id="diagLatency">-- ms</span><span class="diag-sep">·</span><span class="diag-v n" id="diagFps">-- fps</span><span class="diag-sep">·</span><span class="diag-v n" id="diagLoss">--%</span></div>
+      <div class="diag-row"><span class="diag-v n" id="diagRes">--</span><span class="diag-sep">·</span><span class="diag-v n" id="diagBitrate">-- Mbps</span><span class="diag-sep">·</span><span class="diag-v n" id="diagBatteryCell"><svg class="diag-batt" id="diagBattIcon" viewBox="0 0 16 9" aria-hidden="true"><rect x="0.5" y="0.5" width="12.5" height="8" rx="1.8" fill="none" stroke="currentColor"/><rect x="14" y="3" width="1.6" height="3" rx="0.6" fill="currentColor"/><rect x="2.2" y="2.2" width="4.4" height="4.6" rx="0.7" fill="currentColor"/></svg><span id="diagBattery">--%</span></span></div>
+    </div>
+    <div class="diag-full" id="diagFull"></div>
+    <div class="diag-flash" id="diagFlash" role="status" aria-live="polite"></div>
   </div>
   <div class="session-menu-actions">
     <button class="session-action" id="sessionKeyboardBtn"><span class="action-icon">⌨</span><span>Open Meta Keyboard</span></button>
@@ -187,6 +212,95 @@ window.novaLinkOnLog=function(line){inAppLog.push(String(line));if(inAppLog.leng
 function refreshLogs(){const v=$("logView");if(!v)return;let text="";try{text=(window.NovaLinkNative&&window.NovaLinkNative.getLogs)?window.NovaLinkNative.getLogs():""}catch(e){text=""}inAppLog=text?text.split("\n"):[];v.textContent=inAppLog.length?inAppLog.join("\n"):"No log entries yet.";v.scrollTop=v.scrollHeight}
 $("copyLogsBtn").onclick=function(){let ok=false;try{ok=!!(window.NovaLinkNative&&window.NovaLinkNative.copyLogs&&window.NovaLinkNative.copyLogs())}catch(e){ok=false}$("copyLogsBtn").textContent=ok?"Copied to clipboard":"Copy failed";setTimeout(function(){$("copyLogsBtn").textContent="Copy logs"},1600)};
 $("clearLogsBtn").onclick=function(){try{if(window.NovaLinkNative&&window.NovaLinkNative.clearLogs)window.NovaLinkNative.clearLogs()}catch(e){}inAppLog=[];$("logView").textContent="No log entries yet."};
+// In-session diagnostics overlay. Measured: frame arrival rate, decoded frame rate,
+// decoded video bitrate, ENet round trip, packet loss, resolution, battery and
+// thermal state. Estimated: total latency, half the round trip plus one frame.
+let diagData=null,diagMode="small";
+try{const storedDiagMode=localStorage.getItem("novalink-diag-mode");if(storedDiagMode==="off"||storedDiagMode==="small"||storedDiagMode==="full")diagMode=storedDiagMode}catch(e){}
+const diagEl=$("diagOverlay");
+const DIAG_THERMAL=["nominal","light","moderate","severe","critical","emergency","shutdown"];
+function toneCeiling(value,greenMax,yellowMax){return value<=greenMax?"g":value<=yellowMax?"y":"r"}
+function toneFloor(value,greenMin,yellowMin){return value>=greenMin?"g":value>=yellowMin?"y":"r"}
+function diagSet(id,text,tone){const el=$(id);if(!el)return;el.textContent=text;el.className="diag-v "+tone}
+function diagFpsText(d){const render=Math.round(d.renderFps||0),decode=Math.round(d.decodeFps||0);if(!render&&!decode)return "-- fps";return render===decode?decode+" fps":render+"/"+decode+" fps"}
+function diagFpsTone(d){const render=d.renderFps||0,decode=d.decodeFps||0;if(!render&&!decode)return "n";const ratio=render>0?decode/render:1;return ratio>=0.95?"g":ratio>=0.84?"y":"r"}
+function diagLossText(v){if(typeof v!=="number"||!isFinite(v))return "--%";if(v<=0)return "0%";return v<0.05?"<0.1%":v.toFixed(1)+"%"}
+function diagRenderTone(d){const target=Number(d.fps)||0;if(!target)return "n";return toneFloor(Number(d.renderFps)||0,target*0.95,target*0.85)}
+function diagBattery(value,tone){const cell=$("diagBatteryCell");if(cell)cell.className="diag-v "+tone;const out=$("diagBattery");if(out)out.textContent=value}
+function diagResTone(d){const w=Number(d.width||0),h=Number(d.height||0);if(!w||!h)return "n";return w>=1920&&h>=1080?"g":w>=1280&&h>=720?"y":"r"}
+function diagBitrateTone(mbps){const set=Number(prefs.bitrate)||0;if(!mbps||!set)return "n";return toneFloor(mbps/set,0.9,0.7)}
+function diagThermal(level){return DIAG_THERMAL[Math.max(0,Math.min(6,Number(level)||0))]}
+function diagPlaceholders(){
+  diagData=null;
+  diagSet("diagLatency","-- ms","n");diagSet("diagFps","-- fps","n");diagSet("diagLoss","--%","n");
+  diagSet("diagRes","--","n");diagSet("diagBitrate","-- Mbps","n");diagBattery("--%","n");
+  $("diagBattIcon").setAttribute("class","diag-batt");$("diagFull").innerHTML="";
+}
+function diagReport(){
+  const d=diagData;
+  if(!d)return "NovaLink diagnostics\nNo stream is active.";
+  return ["NovaLink diagnostics",
+    "Latency: "+Math.round(d.latencyMs||0)+" ms (estimate)",
+    "Game FPS: "+Math.round(d.renderFps||0),
+    "Decode FPS: "+Math.round(d.decodeFps||0),
+    "Packet loss: "+diagLossText(Number(d.lossPct||0))+" (unrecovered FEC packets over all video and FEC packets)",
+    "Resolution: "+d.width+"×"+d.height,
+    "Bitrate: "+Math.round(d.bitrateMbps||0)+" Mbps (measured)",
+    "Bitrate set: "+(Number(prefs.bitrate)||0)+" Mbps",
+    "Round trip: "+Number(d.rttMs||0)+" ms",
+    "Battery: "+(Number(d.battery)>=0?Number(d.battery)+"%":"unknown"),
+    "Thermal: "+diagThermal(d.thermal),
+    "Note: latency is an estimate (half the round trip plus one frame). All other values are measured."
+  ].join("\n");
+}
+function diagFlash(text){const el=$("diagFlash");if(!el)return;el.textContent=text;setTimeout(function(){if(el.textContent===text)el.textContent=""},1800)}
+function copyDiagReport(){
+  const text=diagReport();let ok=false;
+  try{if(window.NovaLinkNative&&window.NovaLinkNative.copyDiagnosticsReport)ok=!!window.NovaLinkNative.copyDiagnosticsReport(text)}catch(e){ok=false}
+  if(!ok&&navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(function(){diagFlash("Copied report")}).catch(function(){diagFlash("Copy failed")});return}
+  diagFlash(ok?"Copied report":"Copy failed");
+}
+function renderDiagFull(){
+  const d=diagData;if(!d){$("diagFull").innerHTML="";return}
+  const row=function(label,value,tone){return '<div><span>'+label+'</span><b class="'+tone+'">'+value+'</b></div>'};
+  const latency=Math.round(d.latencyMs||0),loss=Number(d.lossPct||0),mbps=Math.round(d.bitrateMbps||0),battery=Number(d.battery);
+  $("diagFull").innerHTML=
+    row("Latency (est.)",latency?latency+" ms":"--",latency?toneCeiling(latency,30,60):"n")+
+    row("Game FPS",Math.round(d.renderFps||0),diagRenderTone(d))+
+    row("Decode FPS",Math.round(d.decodeFps||0),diagFpsTone(d))+
+    row("Packet loss",diagLossText(loss),toneCeiling(loss,0.5,2))+
+    row("Resolution",d.width+"×"+d.height,diagResTone(d))+
+    row("Bitrate",(mbps||0)+" Mbps",diagBitrateTone(mbps))+
+    row("Bitrate set",(Number(prefs.bitrate)||0)+" Mbps","n")+
+    row("Round trip",Number(d.rttMs||0)+" ms",Number(d.rttMs)>0?toneCeiling(Number(d.rttMs),40,80):"n")+
+    row("Battery",battery>=0?battery+"%":"unknown",battery>=0?toneFloor(battery,40,20):"n")+
+    row("Thermal",diagThermal(d.thermal),Number(d.thermal)>=2?"y":"g")+
+    '<div class="diag-note">Latency is an estimate. All other values are measured.</div>';
+}
+function diagSetMode(mode){diagMode=mode;if(diagEl)diagEl.dataset.mode=mode;try{localStorage.setItem("novalink-diag-mode",mode)}catch(e){}if(mode==="full")renderDiagFull()}
+window.novaLinkOnStreamDiagnostics=function(data){
+  if(!data||!data.streaming){diagPlaceholders();return}
+  diagData=data;
+  const latency=Math.round(Number(data.latencyMs)||0),loss=Number(data.lossPct)||0,battery=Number(data.battery),thermal=Number(data.thermal)||0,mbps=Math.round(Number(data.bitrateMbps)||0);
+  diagSet("diagLatency",latency?latency+" ms":"-- ms",latency?toneCeiling(latency,30,60):"n");
+  diagSet("diagFps",diagFpsText(data),diagFpsTone(data));
+  diagSet("diagLoss",diagLossText(loss),toneCeiling(loss,0.5,2));
+  diagSet("diagRes",data.width+"×"+data.height,diagResTone(data));
+  diagSet("diagBitrate",mbps+" Mbps",diagBitrateTone(mbps));
+  diagBattery(battery>=0?battery+"%":"--%",battery>=0?toneFloor(battery,40,20):"n");
+  const low=battery>=0&&battery<=20,hot=thermal>=2;
+  $("diagBattIcon").setAttribute("class","diag-batt"+(low||hot?" on":"")+(low?" low":hot?" hot":""));
+  if(diagMode==="full")renderDiagFull();
+};
+if(diagEl){
+  let diagHoldTimer=null,diagHoldFired=false;
+  const cycleDiagMode=function(){diagSetMode(diagMode==="small"?"full":diagMode==="full"?"off":"small")};
+  diagEl.addEventListener("pointerdown",function(){diagHoldFired=false;if(diagHoldTimer)clearTimeout(diagHoldTimer);diagHoldTimer=setTimeout(function(){diagHoldFired=true;copyDiagReport()},650)});
+  ["pointerup","pointercancel","pointerleave"].forEach(function(name){diagEl.addEventListener(name,function(){if(diagHoldTimer)clearTimeout(diagHoldTimer)})});
+  diagEl.addEventListener("click",function(){if(diagHoldFired){diagHoldFired=false;return}cycleDiagMode()});
+  diagEl.addEventListener("keydown",function(event){if(event.key==="Enter"||event.key===" "){event.preventDefault();cycleDiagMode()}});
+}
+diagSetMode(diagMode);
 applyPrefs();renderHosts();scan();if(window.NovaLinkNative)window.NovaLinkNative.inspectStreamDevice();
 </script>
 </body></html>

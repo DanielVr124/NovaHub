@@ -469,3 +469,30 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_novahub_app_NovaStreamMoonlight_nativeSendKeyboard(JNIEnv*, jobject, jshort key, jbyte action, jbyte modifiers, jbyte flags) {
     if (g_active.load()) LiSendKeyboardEvent2(key, action, modifiers, flags);
 }
+
+// Read-only counters for the in-session diagnostics overlay: ENet round trip and
+// the RTP video/FEC packet totals. LiGet*Stats() is only valid while a connection
+// is live, so the whole read is skipped when the core is idle.
+extern "C" JNIEXPORT jintArray JNICALL
+Java_com_novahub_app_NovaStreamMoonlight_nativeGetStreamStats(JNIEnv* env, jobject) {
+    jint values[7] = {0, 0, 0, 0, 0, 0, 0};
+    if (g_active.load()) {
+        uint32_t rtt = 0;
+        uint32_t variance = 0;
+        if (LiGetEstimatedRttInfo(&rtt, &variance)) {
+            values[0] = static_cast<jint>(std::min<uint32_t>(rtt, 60000));
+            values[1] = static_cast<jint>(std::min<uint32_t>(variance, 60000));
+        }
+        const RTP_VIDEO_STATS* stats = LiGetRTPVideoStats();
+        if (stats != nullptr) {
+            values[2] = static_cast<jint>(stats->packetCountVideo & 0x7fffffffU);
+            values[3] = static_cast<jint>(stats->packetCountFec & 0x7fffffffU);
+            values[4] = static_cast<jint>(stats->packetCountFecFailed & 0x7fffffffU);
+            values[5] = static_cast<jint>(stats->packetCountOOS & 0x7fffffffU);
+            values[6] = static_cast<jint>(stats->packetCountInvalid & 0x7fffffffU);
+        }
+    }
+    jintArray result = env->NewIntArray(7);
+    if (result != nullptr) env->SetIntArrayRegion(result, 0, 7, values);
+    return result;
+}

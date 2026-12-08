@@ -39,4 +39,11 @@ internal object NovaStreamMoonlight {
     external fun nativeSendVerticalScroll(amount: Int)
     external fun nativeSendHorizontalScroll(amount: Int)
     external fun nativeSendKeyboard(key: Short, action: Byte, modifiers: Byte, flags: Byte)
+
+    /**
+     * Native diagnostics counters. Returns [rtt ms, rtt variance ms, video packets,
+     * FEC packets, FEC groups that could not be recovered, out-of-order packets,
+     * invalid packets]. All zeros while no connection is live.
+     */
+    external fun nativeGetStreamStats(): IntArray
 }

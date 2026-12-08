@@ -9,6 +9,23 @@ import android.view.Surface
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * One diagnostics sample for the in-session overlay. Frame rates and bitrate are
+ * measured over a sampling window; RTT and packet counters come from Moonlight's
+ * native core.
+ */
+internal data class StreamMetrics(
+    val width: Int,
+    val height: Int,
+    val fps: Int,
+    val renderFps: Float,
+    val decodeFps: Float,
+    val bitrateMbps: Float,
+    val rttMs: Int,
+    val packetLossPercent: Float
+)
 
 /**
  * GameStream client backed by Moonlight's native protocol engine. Moonlight
@@ -48,6 +65,19 @@ internal class NovaStreamMoonlightClient(
     @Volatile private var decodedBytes = 0L
     @Volatile private var firstVideoDataReported = false
     @Volatile private var firstVideoOutputReported = false
+    // Diagnostics sampling: host frames that arrived, device frames that decoded,
+    // decoded payload bytes, all counted over a window of at least 400 ms so a
+    // 90 Hz stream reports a steady rate instead of the gap between two frames.
+    private val framesReceived = AtomicLong(0L)
+    private val metricsLock = Any()
+    @Volatile private var metricsWindowStartedAt = 0L
+    private var windowFramesReceived = 0L
+    private var windowFramesRendered = 0L
+    private var windowBytes = 0L
+    @Volatile private var decodedWidth = width
+    @Volatile private var decodedHeight = height
+    @Volatile private var decodedFps = fps
+    @Volatile private var lastMetrics = StreamMetrics(width, height, fps, 0f, 0f, 0f, 0, 0f)
 
     fun start() {
         check(running.compareAndSet(false, true)) { "Moonlight stream is already running" }
@@ -114,6 +144,17 @@ internal class NovaStreamMoonlightClient(
             decodedBytes = 0
             firstVideoDataReported = false
             firstVideoOutputReported = false
+            framesReceived.set(0L)
+            decodedWidth = streamWidth
+            decodedHeight = streamHeight
+            decodedFps = redrawRate.coerceAtLeast(1)
+            synchronized(metricsLock) {
+                metricsWindowStartedAt = 0L
+                windowFramesReceived = 0L
+                windowFramesRendered = 0L
+                windowBytes = 0L
+            }
+            lastMetrics = StreamMetrics(decodedWidth, decodedHeight, decodedFps, 0f, 0f, 0f, 0, 0f)
             val mime = when {
                 (videoFormat and 0x000f) != 0 -> "video/avc"
                 (videoFormat and 0x0f00) != 0 -> "video/hevc"
@@ -157,6 +198,9 @@ internal class NovaStreamMoonlightClient(
         frameType: Int,
         presentationTimeUs: Long
     ): Int {
+        // Count arrival even when the decoder has no buffer yet: this is the rate the
+        // host produces frames at, not the rate the device manages to decode.
+        framesReceived.incrementAndGet()
         val codec = videoCodec ?: return DR_NEED_IDR
         if (bufferLengths.size != bufferTypes.size) return DR_NEED_IDR
         var totalLength = 0L
@@ -374,6 +418,70 @@ internal class NovaStreamMoonlightClient(
         if (running.get() && result != 0) {
             onStatus("Stream error: Moonlight streaming core stopped (code " + result + ")")
         }
+    }
+
+    /**
+     * Returns one diagnostics sample for the overlay. Frame rates and bitrate cover
+     * the window since the last full sample; RTT and packet loss are read from the
+     * native core each time.
+     */
+    fun sampleMetrics(): StreamMetrics {
+        val now = System.nanoTime()
+        var render = 0f
+        var decode = 0f
+        var mbps = 0f
+        var windowComplete = false
+        synchronized(metricsLock) {
+            if (metricsWindowStartedAt == 0L) {
+                metricsWindowStartedAt = now
+                windowFramesReceived = framesReceived.get()
+                windowFramesRendered = videoOutputFrames
+                windowBytes = decodedBytes
+            } else {
+                val elapsedSeconds = (now - metricsWindowStartedAt) / 1_000_000_000.0
+                if (elapsedSeconds >= 0.4) {
+                    render = ((framesReceived.get() - windowFramesReceived) / elapsedSeconds).toFloat()
+                    decode = ((videoOutputFrames - windowFramesRendered) / elapsedSeconds).toFloat()
+                    mbps = ((decodedBytes - windowBytes) * 8.0 / elapsedSeconds / 1_000_000.0).toFloat()
+                    metricsWindowStartedAt = now
+                    windowFramesReceived = framesReceived.get()
+                    windowFramesRendered = videoOutputFrames
+                    windowBytes = decodedBytes
+                    windowComplete = true
+                }
+            }
+        }
+        val stats = nativeStats()
+        val previous = lastMetrics
+        val next = StreamMetrics(
+            width = decodedWidth,
+            height = decodedHeight,
+            fps = decodedFps,
+            renderFps = if (windowComplete) render else previous.renderFps,
+            decodeFps = if (windowComplete) decode else previous.decodeFps,
+            bitrateMbps = if (windowComplete) mbps else previous.bitrateMbps,
+            rttMs = stats?.getOrNull(0) ?: previous.rttMs,
+            packetLossPercent = if (stats == null) previous.packetLossPercent else packetLossPercent(stats)
+        )
+        lastMetrics = next
+        return next
+    }
+
+    private fun nativeStats(): IntArray? = try {
+        if (running.get()) NovaStreamMoonlight.nativeGetStreamStats() else null
+    } catch (_: Throwable) { null }
+
+    /**
+     * Unrecoverable video packets as a share of every video and FEC packet seen so
+     * far. Moonlight counts FEC groups rather than individual lost packets, so this
+     * is the closest real loss figure the protocol core exposes.
+     */
+    private fun packetLossPercent(stats: IntArray): Float {
+        if (stats.size < 7) return 0f
+        val total = stats[2].toLong() + stats[3].toLong()
+        if (total <= 0L) return 0f
+        val lost = stats[4].toLong() + stats[6].toLong()
+        return (lost * 100.0 / total).toFloat()
     }
 
     private fun releaseVideo() {
