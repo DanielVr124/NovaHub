@@ -125,6 +125,14 @@ class MainActivity : Activity() {
         rootLayout.addView(webView, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
         ))
+        // Mirror every log line into the page so the Quest UI can show it live.
+        NovaLinkLog.sink = { line ->
+            mainHandler.post {
+                if (::webView.isInitialized) webView.evaluateJavascript(
+                    "window.novaLinkOnLog && window.novaLinkOnLog(" + JSONObject.quote(line) + ")", null
+                )
+            }
+        }
         inputDiagnosticsOverlay = TextView(this).apply {
             setTextColor(Color.WHITE)
             textSize = 12f
@@ -321,7 +329,10 @@ class MainActivity : Activity() {
                 inputDiagnosticsOverlay.visibility = if (enabled) android.view.View.VISIBLE else android.view.View.GONE
             }
         }
-        @JavascriptInterface fun startDiscovery() = this@MainActivity.startDiscovery()
+        @JavascriptInterface fun startDiscovery() {
+            NovaLinkLog.add("discovery requested")
+            this@MainActivity.startDiscovery()
+        }
         @JavascriptInterface fun stopDiscovery() = this@MainActivity.stopDiscovery()
 
         @JavascriptInterface fun inspectStreamDevice() {
@@ -350,6 +361,7 @@ class MainActivity : Activity() {
         @JavascriptInterface fun startPairing(host: String, port: Int, httpsPort: Int) {
             val cleanHost = host.trim()
             if (cleanHost.isBlank() || cleanHost.length > 253 || port !in 1..65535 || httpsPort !in 1..65535) return
+            NovaLinkLog.add("pairing requested: $cleanHost http=$port https=$httpsPort")
             val pairing = NovaStreamPairing(this@MainActivity)
             val pin = pairing.newPin()
             mainHandler.post {
@@ -397,7 +409,7 @@ class MainActivity : Activity() {
                 else -> null
             }
             if (invalid != null) {
-                Log.e("NovaLink", "startStream rejected: $invalid")
+                NovaLinkLog.error("startStream rejected: $invalid")
                 mainHandler.post {
                     if (::webView.isInitialized) webView.evaluateJavascript(
                         "window.novaLinkOnStreamState && window.novaLinkOnStreamState(" +
@@ -425,7 +437,7 @@ class MainActivity : Activity() {
                             bitrate.coerceIn(1,200), riKey, riKeyId,
                             streamSurfaceView.holder.surface,
                             onStatus = { status ->
-                                Log.i("NovaLink", "stream: $status")
+                                NovaLinkLog.add("stream: $status")
                                 mainHandler.post {
                                     if (status.startsWith("Stream error:")) {
                                         currentStreamStarter = null
@@ -458,7 +470,7 @@ class MainActivity : Activity() {
                     } catch (e: Throwable) {
                         // A missing or unloadable .so surfaces as an Error, which would
                         // otherwise crash the UI thread instead of reporting the cause.
-                        Log.e("NovaLink", "stream start failed", e)
+                        NovaLinkLog.error("stream start failed", e)
                         sessionMenuOpen = false
                         streamSurfaceView.visibility = android.view.View.GONE
                         webView.visibility = android.view.View.VISIBLE
@@ -512,6 +524,10 @@ class MainActivity : Activity() {
         @JavascriptInterface fun startDesktop(host: String, httpPort: Int, httpsPort: Int, width: Int, height: Int, fps: Int, bitrate: Int) {
             val cleanHost = host.trim()
             if (cleanHost.isBlank() || cleanHost.length > 253) return
+            NovaLinkLog.add(
+                "desktop launch requested: $cleanHost http=$httpPort https=$httpsPort " +
+                    "${width}x${height}@${fps}fps ${bitrate}Mbps"
+            )
             desktopLaunchExecutor.execute {
                 activeRemoteSessions[cleanHost] = httpPort.coerceIn(1, 65535) to httpsPort.coerceIn(1, 65535)
                 val result = try {
@@ -519,7 +535,7 @@ class MainActivity : Activity() {
                         cleanHost, httpPort.coerceIn(1, 65535), httpsPort.coerceIn(1, 65535), width.coerceIn(640, 3840), height.coerceIn(360, 2160),
                         fps.coerceIn(1, 120), bitrate.coerceIn(1, 200)
                     ) { stage ->
-                        Log.i("NovaLink", "launch: $stage")
+                        NovaLinkLog.add("launch: $stage")
                         mainHandler.post {
                             if (::webView.isInitialized) webView.evaluateJavascript(
                                 "window.novaLinkDesktopLaunchProgress && window.novaLinkDesktopLaunchProgress(" +
@@ -531,7 +547,7 @@ class MainActivity : Activity() {
                     // Catch Throwable, not Exception: this runs on the launch executor, so
                     // an Error here would silently kill the task and freeze the last stage
                     // message on screen with no way for the user to see what happened.
-                    Log.e("NovaLink", "launch failed", e)
+                    NovaLinkLog.error("launch failed", e)
                     JSONObject().put("ok", false).put("host", cleanHost)
                         .put("message", e.message ?: (e.javaClass.simpleName + " during desktop launch"))
                 }
@@ -540,6 +556,23 @@ class MainActivity : Activity() {
                         "window.novaLinkOnDesktopLaunched && window.novaLinkOnDesktopLaunched(" + result.toString() + ")", null
                     )
                 }
+            }
+        }
+
+        @JavascriptInterface fun getLogs(): String = NovaLinkLog.dump()
+        @JavascriptInterface fun clearLogs() { NovaLinkLog.clear() }
+
+        /** Copies the whole log to the system clipboard so it can be pasted elsewhere. */
+        @JavascriptInterface fun copyLogs(): Boolean {
+            val text = NovaLinkLog.dump()
+            if (text.isBlank()) return false
+            return try {
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("NovaLink log", text))
+                true
+            } catch (e: Exception) {
+                NovaLinkLog.error("clipboard unavailable", e)
+                false
             }
         }
 
@@ -581,6 +614,7 @@ class MainActivity : Activity() {
         return GameStreamInput.triggerToByte(raw)
     }
     private fun stopActiveStream(){
+        NovaLinkLog.add("stopping stream")
         flushMousePosition();mainHandler.removeCallbacks(mouseMoveRunnable);mouseMovePending=false
         mainHandler.removeCallbacks(menuLongPressRunnable);menuButtonDown=false;sessionMenuOpen=false
         currentStreamStarter=null;pendingStreamStart=null
