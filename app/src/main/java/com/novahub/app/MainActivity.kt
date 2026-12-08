@@ -38,7 +38,6 @@ class MainActivity : Activity() {
     private lateinit var rootLayout: FrameLayout
     private lateinit var streamSurfaceView: SurfaceView
     private lateinit var inputDiagnosticsOverlay: TextView
-    private lateinit var sessionMenuButton: TextView
     // Identifies the current stream so a superseded client cannot tear down a live one.
     @Volatile private var streamGeneration = 0
     @Volatile private var inputDiagnosticsEnabled = false
@@ -154,21 +153,6 @@ class MainActivity : Activity() {
         rootLayout.addView(inputDiagnosticsOverlay, FrameLayout.LayoutParams(
             dp(420), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START
         ).apply { setMargins(dp(8), dp(8), dp(8), dp(8)) })
-        // A pointer-reachable in-session control. Quest does not deliver the left
-        // controller's Y or Menu buttons to this window as key events, so the drawer
-        // needs a target that works with hover/click input.
-        sessionMenuButton = TextView(this).apply {
-            text = "☰  Menu"
-            textSize = 13f
-            setTextColor(Color.WHITE)
-            setPadding(dp(14), dp(10), dp(14), dp(10))
-            setBackgroundColor(Color.argb(140, 18, 28, 52))
-            visibility = android.view.View.GONE
-        }
-        rootLayout.addView(sessionMenuButton, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP or Gravity.END
-        ).apply { setMargins(0, dp(12), dp(12), 0) })
         setContentView(rootLayout)
     }
 
@@ -458,7 +442,6 @@ class MainActivity : Activity() {
                 sessionMenuOpen = false
                 streamSurfaceView.visibility = android.view.View.VISIBLE
                 webView.visibility = android.view.View.VISIBLE
-                if (::sessionMenuButton.isInitialized) sessionMenuButton.visibility = android.view.View.VISIBLE
                 webView.evaluateJavascript("window.novaLinkStreamingMode && window.novaLinkStreamingMode(true)", null)
                 val start = {
                     try {
@@ -485,7 +468,6 @@ class MainActivity : Activity() {
                                         sessionMenuOpen = false
                                         streamSurfaceView.visibility = android.view.View.GONE
                                         webView.visibility = android.view.View.VISIBLE
-                                        if (::sessionMenuButton.isInitialized) sessionMenuButton.visibility = android.view.View.GONE
                                         webView.evaluateJavascript("window.novaLinkStreamingMode && window.novaLinkStreamingMode(false)", null)
                                     }
                                     if (::webView.isInitialized) webView.evaluateJavascript(
@@ -510,7 +492,6 @@ class MainActivity : Activity() {
                         sessionMenuOpen = false
                         streamSurfaceView.visibility = android.view.View.GONE
                         webView.visibility = android.view.View.VISIBLE
-                        if (::sessionMenuButton.isInitialized) sessionMenuButton.visibility = android.view.View.GONE
                         webView.evaluateJavascript("window.novaLinkStreamingMode && window.novaLinkStreamingMode(false)", null)
                         webView.evaluateJavascript(
                             "window.novaLinkOnStreamState && window.novaLinkOnStreamState(" + JSONObject.quote(e.message ?: "Unable to start Moonlight") + ")", null
@@ -641,15 +622,6 @@ class MainActivity : Activity() {
      * Toggles the in-session drawer and records which input opened it, so a binding
      * that never fires is visible in the diagnostics log instead of a silent no-op.
      */
-    /** True when a pointer position falls inside the floating in-session menu button. */
-    private fun pointerOnMenuButton(x: Float, y: Float): Boolean {
-        if (!::sessionMenuButton.isInitialized) return false
-        if (sessionMenuButton.visibility != android.view.View.VISIBLE) return false
-        val rect = android.graphics.Rect()
-        sessionMenuButton.getHitRect(rect)
-        return rect.contains(x.toInt(), y.toInt())
-    }
-
     private fun toggleSessionMenu(source: String) {
         sessionMenuOpen = !sessionMenuOpen
         NovaLinkLog.add("session menu " + (if (sessionMenuOpen) "opened" else "closed") + " (" + source + ")")
@@ -686,7 +658,6 @@ class MainActivity : Activity() {
     private fun stopActiveStream(){
         NovaLinkLog.add("stopping stream")
         streamGeneration++
-        if (::sessionMenuButton.isInitialized) sessionMenuButton.visibility = android.view.View.GONE
         flushMousePosition();mainHandler.removeCallbacks(mouseMoveRunnable);mouseMovePending=false
         mainHandler.removeCallbacks(menuLongPressRunnable);menuButtonDown=false;sessionMenuOpen=false
         currentStreamStarter=null;pendingStreamStart=null
@@ -750,13 +721,20 @@ class MainActivity : Activity() {
                 event.keyCode == KeyEvent.KEYCODE_BUTTON_START ||
                 event.keyCode in KeyEvent.KEYCODE_BUTTON_A..KeyEvent.KEYCODE_BUTTON_MODE)
         ) {
-            NovaLinkLog.add("key: " + KeyEvent.keyCodeToString(event.keyCode))
+            NovaLinkLog.add(
+                "key: " + KeyEvent.keyCodeToString(event.keyCode) +
+                    if (event.keyCode == KeyEvent.KEYCODE_BACK) " from " + (event.device?.name ?: "?") else ""
+            )
         }
-        // Quest reports the left controller's Y button as KEYCODE_BACK rather than
-        // BUTTON_Y. Both toggle the in-session drawer, and neither may end the stream:
-        // passed through to onBackPressed a Y press used to tear the session down.
+        // Quest reports both the left controller's Y and the right controller's B as
+        // KEYCODE_BACK; the device name separates them. Y toggles the in-session drawer
+        // and must never reach onBackPressed, which used to end the stream. B falls
+        // through to the right click handler below.
+        val backFromRightController = event.keyCode == KeyEvent.KEYCODE_BACK &&
+            event.device?.name?.lowercase().orEmpty().contains("right")
         if (streamClient != null && streamSurfaceView.visibility == android.view.View.VISIBLE &&
-            (event.keyCode == KeyEvent.KEYCODE_BUTTON_Y || event.keyCode == KeyEvent.KEYCODE_BACK)) {
+            (event.keyCode == KeyEvent.KEYCODE_BUTTON_Y || event.keyCode == KeyEvent.KEYCODE_BACK) &&
+            !backFromRightController) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                 toggleSessionMenu(if (event.keyCode == KeyEvent.KEYCODE_BUTTON_Y) "Y button" else "Y (reported as BACK)")
             }
@@ -800,9 +778,8 @@ class MainActivity : Activity() {
             if(event.keyCode==KeyEvent.KEYCODE_BUTTON_L2){leftTrigger=if(event.action==KeyEvent.ACTION_DOWN)255 else 0;sendGamepadState();return true}
             if(event.keyCode==KeyEvent.KEYCODE_BUTTON_R2){rightTrigger=if(event.action==KeyEvent.ACTION_DOWN)255 else 0;sendGamepadState();return true}
             val flag=GameStreamInput.androidButtonFlag(event.keyCode);if(flag!=0){gamepadButtons=if(event.action==KeyEvent.ACTION_DOWN)gamepadButtons or flag else gamepadButtons and flag.inv();sendGamepadState()};return true}
-        // Right click stays on the right controller's B only. BACK is Quest's report of
-        // the left controller's Y button, which now toggles the in-session menu.
-        if(streamClient!=null&&streamSurfaceView.visibility==android.view.View.VISIBLE&&!gamepadMode&&event.keyCode==KeyEvent.KEYCODE_BUTTON_B){
+        // Right click on the right controller's B, which Quest reports as KEYCODE_BACK.
+        if(streamClient!=null&&streamSurfaceView.visibility==android.view.View.VISIBLE&&!gamepadMode&&(event.keyCode==KeyEvent.KEYCODE_BUTTON_B||backFromRightController)){
             when(event.action){KeyEvent.ACTION_DOWN->{if(event.repeatCount==0&&!mouseRightButtonDown){streamClient?.sendMouseButton(2,true);mouseRightButtonDown=true}};KeyEvent.ACTION_UP->{if(mouseRightButtonDown){streamClient?.sendMouseButton(2,false);mouseRightButtonDown=false}}}
             return true
         }
@@ -820,16 +797,6 @@ class MainActivity : Activity() {
             return super.dispatchGenericMotionEvent(event)
         }
         if(streamClient!=null&&streamSurfaceView.visibility==android.view.View.VISIBLE){
-            // Quest delivers controller and pointer buttons here, not as key events.
-            if (event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS) {
-                if (event.actionButton != MotionEvent.BUTTON_PRIMARY) {
-                    NovaLinkLog.add("pointer button: " + event.actionButton + " source=0x" + event.source.toString(16))
-                }
-                if (pointerOnMenuButton(event.x, event.y)) {
-                    toggleSessionMenu("on-screen button")
-                    return true
-                }
-            }
             val joystick=event.isFromSource(InputDevice.SOURCE_JOYSTICK)||event.isFromSource(InputDevice.SOURCE_GAMEPAD)
             if(gamepadMode){
                 if(joystick){
@@ -880,10 +847,6 @@ class MainActivity : Activity() {
             return super.dispatchTouchEvent(event)
         }
         if (streamClient != null && streamSurfaceView.visibility == android.view.View.VISIBLE) {
-            if (pointerOnMenuButton(event.x, event.y)) {
-                if (event.actionMasked == MotionEvent.ACTION_DOWN) toggleSessionMenu("on-screen button")
-                return true
-            }
             if (gamepadMode) return true
             run {
                 when (event.actionMasked) {
