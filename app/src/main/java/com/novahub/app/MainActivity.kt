@@ -933,7 +933,7 @@ class MainActivity : Activity() {
                         if (state == "error" && phoneClient === created) {
                             phoneClient = null
                             phoneOverlay.visibility = android.view.View.GONE
-                            runCatching { client.stop() }
+                            runCatching { created?.stop() }
                         }
                         webView.evaluateJavascript(
                             "window.novaLinkPhoneState && window.novaLinkPhoneState(" +
