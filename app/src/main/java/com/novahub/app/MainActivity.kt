@@ -913,6 +913,12 @@ class MainActivity : Activity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        // Horizon OS delivers controller and pointer input only to the focused panel,
+        // so record focus changes; otherwise a gap in input looks like a broken app.
+        NovaLinkLog.add(
+            if (hasFocus) "panel focused: controller input reaches NovaLink"
+            else "panel lost focus: Horizon OS sends input to another window"
+        )
         if (!hasFocus) {
             mainHandler.removeCallbacks(menuLongPressRunnable)
             menuButtonDown = false
