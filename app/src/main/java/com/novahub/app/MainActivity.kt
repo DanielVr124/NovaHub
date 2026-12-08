@@ -559,6 +559,14 @@ class MainActivity : Activity() {
             }
         }
 
+        /** Records a JavaScript exception so UI-side failures are never silent. */
+        @JavascriptInterface fun reportJsError(message: String, source: String, line: Int) {
+            NovaLinkLog.error(
+                "JS error: " + message.take(300) +
+                    (if (source.isNotBlank()) " (" + source.substringAfterLast('/') + ":" + line + ")" else "")
+            )
+        }
+
         @JavascriptInterface fun getLogs(): String = NovaLinkLog.dump()
         @JavascriptInterface fun clearLogs() { NovaLinkLog.clear() }
 
