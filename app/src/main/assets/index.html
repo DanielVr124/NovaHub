@@ -23,6 +23,8 @@ main{width:min(1120px,100%);margin:0 auto;display:grid;grid-template-columns:min
 
 body.streaming{background:transparent!important}
 body.streaming #app,body.streaming .settings-btn,body.streaming .view,body.streaming .modal-back{display:none!important}
+.stream-status{position:fixed;left:0;right:0;top:0;z-index:40;padding:10px 18px;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;color:#e7eaff;background:#080b18ee;border-bottom:1px solid #ffffff1c;display:none;white-space:pre-wrap;max-height:45vh;overflow:auto}
+body.streaming .stream-status{display:block}
 .session-menu{position:fixed;z-index:30;left:0;top:0;bottom:0;width:min(410px,88vw);padding:clamp(20px,3vw,34px);display:flex;flex-direction:column;gap:18px;background:linear-gradient(112deg,rgba(9,14,31,.98) 0%,rgba(15,22,45,.96) 76%,rgba(15,22,45,0) 100%);border-right:1px solid #9c82ff22;box-shadow:18px 0 70px #02061266;backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px);mask-image:linear-gradient(90deg,#000 0%,#000 76%,transparent 100%);-webkit-mask-image:linear-gradient(90deg,#000 0%,#000 76%,transparent 100%);transform:translateX(-105%);opacity:0;pointer-events:none;transition:transform .34s cubic-bezier(.2,.8,.2,1),opacity .34s ease}
 .session-menu.open{transform:translateX(0);opacity:1;pointer-events:auto}
 .session-menu-head{display:flex;align-items:center;justify-content:space-between;gap:14px;padding-right:30px}
@@ -72,6 +74,7 @@ body.streaming #app,body.streaming .settings-btn,body.streaming .view,body.strea
   <div class="session-menu-foot">Press Y to open this menu. Your stream continues behind it.</div>
 </div>
 <button class="settings-btn" id="settingsBtn" aria-label="NovaLink settings">⚙</button>
+<div class="stream-status" id="streamStatus" role="status" aria-live="polite"></div>
 <section class="view" id="settingsView"><div class="view-inner"><div class="view-head"><div><div class="eyebrow">NOVALINK</div><h1>Streaming settings</h1></div><button class="btn" id="closeSettings">✕ Close</button></div>
 <div class="grid">
 <div class="setting-box wide"><h3>Sessions</h3><p class="tiny-note">End the active NovaLink stream and release its Moonlight streaming connection. This control is available from the main menu at any time.</p><button class="btn" id="endAllSessionsBtn" style="margin-top:12px">End All Sessions</button><p class="tiny-note" id="sessionControlStatus" role="status" aria-live="polite">No session action taken.</p></div>
@@ -116,7 +119,9 @@ window.novaLinkOnDesktopLaunched=function(result){$("connectBtn").disabled=false
 let sessionKeyboardReady=false;
 function updateSessionInputMode(label){const isGamepad=label==="Gamepad Mode";$("sessionInputModeLabel").textContent=isGamepad?"Switch to Mouse Mode":"Switch to Gamepad Mode";}
 window.novaLinkInputModeChanged=updateSessionInputMode;
-window.novaLinkStreamingMode=function(active){document.body.classList.toggle("streaming",!!active);if(!active){$("sessionMenu").classList.remove("open");$("sessionMenu").setAttribute("aria-hidden","true");}};
+let streamLog=[];
+function pushStreamStatus(text){streamLog.push(String(text));if(streamLog.length>8)streamLog.shift();const el=$("streamStatus");if(el)el.textContent=streamLog.join("\n")}
+window.novaLinkStreamingMode=function(active){document.body.classList.toggle("streaming",!!active);if(!active){streamLog=[];const el=$("streamStatus");if(el)el.textContent="";$("sessionMenu").classList.remove("open");$("sessionMenu").setAttribute("aria-hidden","true");}};
 window.novaLinkSessionMenu=function(open){const menu=$("sessionMenu");menu.classList.toggle("open",!!open);menu.setAttribute("aria-hidden",open?"false":"true");};
 $("resumeSessionBtn").onclick=function(){if(window.NovaLinkNative)window.NovaLinkNative.closeSessionMenu();else window.novaLinkSessionMenu(false);};
 $("sessionKeyboardBtn").onclick=function(){const dock=$("keyboardDock"),field=$("sessionKeyboardInput");dock.classList.add("open");sessionKeyboardReady=true;field.focus();setTimeout(()=>field.focus(),80);};
@@ -124,8 +129,8 @@ $("sessionInputModeBtn").onclick=function(){if(window.NovaLinkNative)window.Nova
 $("sessionEndBtn").onclick=function(){if(window.NovaLinkNative)window.NovaLinkNative.stopStream();};
 $("sessionKeyboardInput").addEventListener("input",function(){if(!sessionKeyboardReady)return;const value=this.value;if(value&&window.NovaLinkNative)window.NovaLinkNative.sendText(value);this.value="";});
 $("sessionKeyboardInput").addEventListener("keydown",function(event){if(event.key==="Backspace"&&window.NovaLinkNative){window.NovaLinkNative.sendTextKey(67);event.preventDefault();}});
-window.novaLinkOnStreamState=function(status){$("connectTitle").textContent=status.indexOf("error")>=0?"Stream connection issue":"NovaStream";$("connectDesc").textContent=status;$("networkPill").textContent=status.indexOf("error")>=0?"STREAM ERROR":"STREAM ACTIVE";};
-window.novaLinkOnStreamStats=function(packets,bytes){$("networkPill").textContent="VIDEO "+packets+" PKT";};
+window.novaLinkOnStreamState=function(status){pushStreamStatus(status);$("connectTitle").textContent=status.indexOf("error")>=0?"Stream connection issue":"NovaStream";$("connectDesc").textContent=status;$("networkPill").textContent=status.indexOf("error")>=0?"STREAM ERROR":"STREAM ACTIVE";};
+window.novaLinkOnStreamStats=function(packets,bytes){$("networkPill").textContent="VIDEO "+packets+" PKT";const el=$("streamStatus");if(el)el.textContent=streamLog.concat(["· "+packets+" video packets · "+bytes+" bytes decoded"]).join("\n");};
 $("cancelPair").onclick=function(){$("pairModal").classList.remove("open")};
 $("connectBtn").onclick=function(){if(!selected)return;var h=allHosts().find(function(x){return (x.id||x.host)===selected;});if(!h)return;$("connectBtn").disabled=true;var alreadyPaired=pairedHost===h.host||(window.NovaLinkNative&&window.NovaLinkNative.isHostPaired(h.host));if(alreadyPaired){pairedHost=h.host;$("connectBtn").textContent="Launching…";$("connectTitle").textContent="Starting your desktop";$("connectDesc").textContent="Requesting the Windows desktop from Sunshine…";if(window.NovaLinkNative){var res=prefs.resolution||"Auto",w=1920,ht=1080;if(res!=="Auto"&&res!=="Native"){var parts=res.split(" × ");w=Number(parts[0])||w;ht=Number(parts[1])||ht;}var fps=Math.max(1,Math.min(120,Number(prefs.fps)||90));window.NovaLinkNative.startDesktop(h.host,Number(h.port||47989),Number(h.httpsPort||((h.port||47989)-5)),w,ht,fps,Number(prefs.bitrate)||35);}else{$("connectBtn").disabled=false;}return;}$("connectBtn").textContent="Starting…";$("connectTitle").textContent="Preparing secure pairing";$("connectDesc").textContent="Creating NovaLink's device identity…";if(window.NovaLinkNative){window.NovaLinkNative.startPairing(h.host,Number(h.port||47989),Number(h.httpsPort||((h.port||47989)-5)));}else{$("connectTitle").textContent="Native app required";$("connectDesc").textContent="Open NovaLink on your Quest to pair this PC.";$("connectBtn").disabled=false;}};
 $("inputTestBtn").onchange=function(){const active=$("inputTestBtn").checked;$("inputTestStatus").textContent=active?"Diagnostics are active in the upper-left of the app window.":"Controller diagnostics hidden.";if(window.NovaLinkNative)window.NovaLinkNative.setInputDiagnostics(active);};

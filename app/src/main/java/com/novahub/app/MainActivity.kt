@@ -12,6 +12,7 @@ import java.net.URI
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebView
@@ -385,9 +386,26 @@ class MainActivity : Activity() {
         ) {
             val cleanHost = host.trim()
             val cleanUrl = sessionUrl.trim()
-            if (cleanHost.isBlank() || cleanHost.length > 253 ||
-                (!cleanUrl.startsWith("rtsp://") && !cleanUrl.startsWith("rtspenc://")) ||
-                !riKeyHex.matches(Regex("[0-9a-fA-F]{32}")) || appVersion.isBlank()) return
+            // Never fail silently: the UI hides every text element once streaming mode
+            // starts, so a dropped request would look like a frozen screen.
+            val invalid = when {
+                cleanHost.isBlank() || cleanHost.length > 253 -> "invalid host address"
+                !cleanUrl.startsWith("rtsp://") && !cleanUrl.startsWith("rtspenc://") ->
+                    "unusable session URL \"" + cleanUrl.take(120) + "\""
+                !riKeyHex.matches(Regex("[0-9a-fA-F]{32}")) -> "invalid remote-input key"
+                appVersion.isBlank() -> "missing Sunshine app version"
+                else -> null
+            }
+            if (invalid != null) {
+                Log.e("NovaLink", "startStream rejected: $invalid")
+                mainHandler.post {
+                    if (::webView.isInitialized) webView.evaluateJavascript(
+                        "window.novaLinkOnStreamState && window.novaLinkOnStreamState(" +
+                            JSONObject.quote("Stream error: $invalid") + ")", null
+                    )
+                }
+                return
+            }
             val riKey = ByteArray(16) { i -> riKeyHex.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
             runOnUiThread {
                 streamClient?.stop()
@@ -407,6 +425,7 @@ class MainActivity : Activity() {
                             bitrate.coerceIn(1,200), riKey, riKeyId,
                             streamSurfaceView.holder.surface,
                             onStatus = { status ->
+                                Log.i("NovaLink", "stream: $status")
                                 mainHandler.post {
                                     if (status.startsWith("Stream error:")) {
                                         currentStreamStarter = null
@@ -436,7 +455,10 @@ class MainActivity : Activity() {
                         )
                         streamClient = client
                         client.start()
-                    } catch (e: Exception) {
+                    } catch (e: Throwable) {
+                        // A missing or unloadable .so surfaces as an Error, which would
+                        // otherwise crash the UI thread instead of reporting the cause.
+                        Log.e("NovaLink", "stream start failed", e)
                         sessionMenuOpen = false
                         streamSurfaceView.visibility = android.view.View.GONE
                         webView.visibility = android.view.View.VISIBLE
@@ -497,6 +519,7 @@ class MainActivity : Activity() {
                         cleanHost, httpPort.coerceIn(1, 65535), httpsPort.coerceIn(1, 65535), width.coerceIn(640, 3840), height.coerceIn(360, 2160),
                         fps.coerceIn(1, 120), bitrate.coerceIn(1, 200)
                     ) { stage ->
+                        Log.i("NovaLink", "launch: $stage")
                         mainHandler.post {
                             if (::webView.isInitialized) webView.evaluateJavascript(
                                 "window.novaLinkDesktopLaunchProgress && window.novaLinkDesktopLaunchProgress(" +
@@ -504,9 +527,13 @@ class MainActivity : Activity() {
                             )
                         }
                     }
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
+                    // Catch Throwable, not Exception: this runs on the launch executor, so
+                    // an Error here would silently kill the task and freeze the last stage
+                    // message on screen with no way for the user to see what happened.
+                    Log.e("NovaLink", "launch failed", e)
                     JSONObject().put("ok", false).put("host", cleanHost)
-                        .put("message", e.message ?: "Unable to launch the desktop session")
+                        .put("message", e.message ?: (e.javaClass.simpleName + " during desktop launch"))
                 }
                 mainHandler.post {
                     if (::webView.isInitialized) webView.evaluateJavascript(
