@@ -265,7 +265,7 @@ Java_com_novahub_app_NovaStreamMoonlight_nativeStartConnection(
     JNIEnv* env, jobject, jobject callback,
     jstring host, jstring appVersion, jstring gfeVersion, jstring sessionUrl,
     jint codecSupport, jint width, jint height, jint fps, jint bitrate,
-    jbyteArray riKey, jint riKeyId) {
+    jbyteArray riKey, jint riKeyId, jboolean remote) {
 
     if (callback == nullptr || host == nullptr || appVersion == nullptr || sessionUrl == nullptr || riKey == nullptr) return -1;
     if (env->GetArrayLength(riKey) != 16) return -1;
@@ -317,7 +317,7 @@ Java_com_novahub_app_NovaStreamMoonlight_nativeStartConnection(
     }
 
     try {
-        std::thread([hostValue, appValue, gfeValue, urlValue, codecSupport, width, height, fps, bitrate, riKeyId, key]() {
+        std::thread([hostValue, appValue, gfeValue, urlValue, codecSupport, width, height, fps, bitrate, riKeyId, key, remote]() {
             int result = -1;
             {
                 std::unique_lock<std::mutex> lock(g_connectionMutex);
@@ -337,8 +337,11 @@ Java_com_novahub_app_NovaStreamMoonlight_nativeStartConnection(
                     streamConfig.height = height;
                     streamConfig.fps = fps;
                     streamConfig.bitrate = bitrate * 1000;
-                    streamConfig.packetSize = 1392;
-                    streamConfig.streamingRemotely = STREAM_CFG_AUTO;
+                    // Mobile-data sessions need the Internet profile: a smaller
+                    // packet size avoids fragmentation on the way through the
+                    // router, and the host lowers its own streaming limits.
+                    streamConfig.packetSize = remote != 0 ? 1024 : 1392;
+                    streamConfig.streamingRemotely = remote != 0 ? STREAM_CFG_REMOTE : STREAM_CFG_AUTO;
                     streamConfig.audioConfiguration = AUDIO_CONFIGURATION_STEREO;
                     streamConfig.supportedVideoFormats = VIDEO_FORMAT_H264;
                     streamConfig.clientRefreshRateX100 = fps * 100;

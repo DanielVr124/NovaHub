@@ -21,7 +21,8 @@ internal object NovaStreamMoonlight {
         fps: Int,
         bitrateMbps: Int,
         riKey: ByteArray,
-        riKeyId: Int
+        riKeyId: Int,
+        remote: Boolean
     ): Int
 
     external fun nativeStopConnection()

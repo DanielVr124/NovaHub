@@ -75,6 +75,13 @@ class MainActivity : Activity() {
     // Wheel notches are emitted as whole units; Moonlight counts 120 units per notch.
     private var scrollAccumulatorY = 0f
     private var scrollAccumulatorX = 0f
+    // Two-finger drag scrolls the PC. A phone has no wheel and no controller, so
+    // this is its only scroll gesture.
+    private var touchScrollActive = false
+    private var touchScrollLastX = 0f
+    private var touchScrollLastY = 0f
+    private var touchScrollRemainderX = 0f
+    private var touchScrollRemainderY = 0f
     private var streamClient: NovaStreamMoonlightClient? = null
     private var pendingStreamStart: (() -> Unit)? = null
     private var currentStreamStarter: (() -> Unit)? = null
@@ -488,7 +495,7 @@ class MainActivity : Activity() {
         @JavascriptInterface fun startStream(
             host: String, sessionUrl: String, riKeyHex: String, riKeyId: Int,
             appVersion: String, gfeVersion: String, codecSupport: Int,
-            width: Int, height: Int, fps: Int, bitrate: Int
+            width: Int, height: Int, fps: Int, bitrate: Int, remote: Boolean
         ) {
             val cleanHost = host.trim()
             val cleanUrl = sessionUrl.trim()
@@ -527,14 +534,18 @@ class MainActivity : Activity() {
                 streamWidth=width.coerceIn(640,3840);streamHeight=height.coerceIn(360,2160)
                 sessionMenuOpen = false
                 streamSurfaceView.visibility = android.view.View.VISIBLE
-                webView.visibility = android.view.View.VISIBLE
+                // Keep the page invisible behind the video. A full-screen WebView drawn
+                // over a SurfaceView forces the window to composite both layers on every
+                // frame, which lowers the frame rate. The page is made visible again only
+                // while the session menu is open.
+                webView.visibility = android.view.View.INVISIBLE
                 webView.evaluateJavascript("window.novaLinkStreamingMode && window.novaLinkStreamingMode(true)", null)
                 val start = {
                     try {
                         val client = NovaStreamMoonlightClient(
                             cleanHost, appVersion, gfeVersion, cleanUrl, codecSupport,
                             streamWidth, streamHeight, fps.coerceIn(1,120),
-                            bitrate.coerceIn(1,200), riKey, riKeyId,
+                            bitrate.coerceIn(1,200), remote, riKey, riKeyId,
                             streamSurfaceView.holder.surface,
                             onStatus = { status ->
                                 NovaLinkLog.add("stream: $status")
@@ -642,6 +653,12 @@ class MainActivity : Activity() {
 
         @JavascriptInterface fun setPhoneMirrorFullscreen(fullscreen: Boolean) {
             runOnUiThread { this@MainActivity.setPhoneMirrorFullscreen(fullscreen) }
+        }
+        @JavascriptInterface fun openSessionMenu() {
+            runOnUiThread {
+                if (streamClient == null || sessionMenuOpen) return@runOnUiThread
+                toggleSessionMenu("on-screen button")
+            }
         }
         @JavascriptInterface fun closeSessionMenu() {
             runOnUiThread {
@@ -827,6 +844,7 @@ class MainActivity : Activity() {
         sessionMenuOpen = !sessionMenuOpen
         NovaLinkLog.add("session menu " + (if (sessionMenuOpen) "opened" else "closed") + " (" + source + ")")
         if (!::webView.isInitialized) return
+        webView.visibility = if (sessionMenuOpen || streamClient == null) android.view.View.VISIBLE else android.view.View.INVISIBLE
         webView.evaluateJavascript(
             "window.novaLinkSessionMenu && window.novaLinkSessionMenu(" + sessionMenuOpen + ")", null
         )
@@ -904,6 +922,66 @@ class MainActivity : Activity() {
             scrollAccumulatorX -= notchesX
             streamClient?.sendHorizontalScroll(notchesX)
         }
+    }
+    /**
+     * The right thumbstick scrolls the PC. Quest firmware may report both
+     * controllers as one device (right stick on AXIS_RX/AXIS_RY) or as a separate
+     * "Right" device (its own stick on AXIS_X/AXIS_Y). Any device name that matched
+     * neither was ignored, so the stick scrolled nothing.
+     */
+    private fun scrollStickAxes(event:MotionEvent):Pair<Int,Int>?{
+        val device=event.device?:return null
+        val name=device.name?.lowercase().orEmpty()
+        val hasRightStick=device.getMotionRange(MotionEvent.AXIS_RX)!=null&&
+            device.getMotionRange(MotionEvent.AXIS_RY)!=null
+        return when{
+            name.contains("right")->MotionEvent.AXIS_X to MotionEvent.AXIS_Y
+            name.contains("left")->if(hasRightStick)MotionEvent.AXIS_RX to MotionEvent.AXIS_RY else null
+            hasRightStick->MotionEvent.AXIS_RX to MotionEvent.AXIS_RY
+            else->MotionEvent.AXIS_X to MotionEvent.AXIS_Y
+        }
+    }
+    /** Average position of every finger, used for the two-finger scroll gesture. */
+    private fun averageTouch(event:MotionEvent,axis:Int):Float{
+        var total=0f
+        for(index in 0 until event.pointerCount)total+=event.getAxisValue(axis,index)
+        return total/event.pointerCount.coerceAtLeast(1)
+    }
+    /**
+     * Two-finger drag scrolls the PC, the same way a touchpad does. The gesture is
+     * swallowed as a whole so its first finger never becomes a click on the PC.
+     */
+    private fun handleTouchScroll(event:MotionEvent):Boolean{
+        when(event.actionMasked){
+            MotionEvent.ACTION_POINTER_DOWN,MotionEvent.ACTION_MOVE->{
+                val x=averageTouch(event,MotionEvent.AXIS_X)
+                val y=averageTouch(event,MotionEvent.AXIS_Y)
+                if(!touchScrollActive){
+                    touchScrollActive=true
+                    touchScrollLastX=x;touchScrollLastY=y
+                    touchScrollRemainderX=0f;touchScrollRemainderY=0f
+                    return true
+                }
+                val step=40f*resources.displayMetrics.density
+                touchScrollRemainderY+=(y-touchScrollLastY)/step
+                touchScrollRemainderX+=(x-touchScrollLastX)/step
+                touchScrollLastX=x;touchScrollLastY=y
+                val notchesY=touchScrollRemainderY.toInt()
+                if(notchesY!=0){touchScrollRemainderY-=notchesY;streamClient?.sendVerticalScroll(notchesY)}
+                val notchesX=touchScrollRemainderX.toInt()
+                if(notchesX!=0){touchScrollRemainderX-=notchesX;streamClient?.sendHorizontalScroll(notchesX)}
+            }
+            MotionEvent.ACTION_POINTER_UP->{
+                // One finger is still down; move the anchor so the picture does not jump.
+                touchScrollLastX=averageTouch(event,MotionEvent.AXIS_X)
+                touchScrollLastY=averageTouch(event,MotionEvent.AXIS_Y)
+            }
+            MotionEvent.ACTION_UP,MotionEvent.ACTION_CANCEL->{
+                touchScrollActive=false
+                touchScrollRemainderX=0f;touchScrollRemainderY=0f
+            }
+        }
+        return true
     }
     private fun controllerSide(event:MotionEvent):Int{val name=event.device?.name?.lowercase().orEmpty();return when{ name.contains("left")->-1;name.contains("right")->1;else->0 }}
     private fun readTrigger(event:MotionEvent,preferred:Int,fallback:Int,left:Boolean):Int{
@@ -1173,8 +1251,8 @@ class MainActivity : Activity() {
                 return true
             }
             if(joystick){
-                val side=controllerSide(event)
-                if(side>=0){val sx=if(side==1)event.getAxisValue(MotionEvent.AXIS_X) else event.getAxisValue(MotionEvent.AXIS_RX);val sy=if(side==1)event.getAxisValue(MotionEvent.AXIS_Y) else event.getAxisValue(MotionEvent.AXIS_RY);sendStickScroll(sx,sy)}
+                val axes=scrollStickAxes(event)
+                if(axes!=null)sendStickScroll(event.getAxisValue(axes.first),event.getAxisValue(axes.second))
                 return true
             }
             if(event.actionMasked==MotionEvent.ACTION_HOVER_MOVE){queueMousePosition(event.x,event.y);return true}
@@ -1216,6 +1294,7 @@ class MainActivity : Activity() {
         }
         if (streamClient != null && streamSurfaceView.visibility == android.view.View.VISIBLE) {
             if (gamepadMode) return true
+            if (event.pointerCount >= 2 || touchScrollActive) return handleTouchScroll(event)
             run {
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {

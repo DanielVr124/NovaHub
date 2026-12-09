@@ -8,6 +8,8 @@ import android.media.MediaFormat
 import android.view.Surface
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.LinkedBlockingDeque
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -42,6 +44,7 @@ internal class NovaStreamMoonlightClient(
     private val height: Int,
     private val fps: Int,
     private val bitrateMbps: Int,
+    private val remote: Boolean,
     private val riKey: ByteArray,
     private val riKeyId: Int,
     private val surface: Surface,
@@ -51,6 +54,7 @@ internal class NovaStreamMoonlightClient(
     companion object {
         private const val DR_OK = 0
         private const val DR_NEED_IDR = -1
+        private const val MAX_QUEUED_FRAMES = 24
     }
 
     private val running = AtomicBoolean(false)
@@ -79,13 +83,26 @@ internal class NovaStreamMoonlightClient(
     @Volatile private var decodedFps = fps
     @Volatile private var lastMetrics = StreamMetrics(width, height, fps, 0f, 0f, 0f, 0, 0f)
 
+    // Video is decoded on its own thread. Submitting each frame on Moonlight's
+    // network thread blocked that thread for up to 10 ms, so the core refused
+    // frames and asked Sunshine for new keyframes; the picture then ran at a low
+    // and uneven frame rate. The worker drops the oldest picture when the decoder
+    // falls behind, which keeps latency low instead of dropping every frame.
+    private val decodeQueue = LinkedBlockingDeque<PendingFrame>(MAX_QUEUED_FRAMES)
+    private val decodeRunning = AtomicBoolean(false)
+    @Volatile private var decodeThread: Thread? = null
+    private val decodeDropped = AtomicLong(0L)
+    @Volatile private var codecConfig: ByteArray? = null
+
+    private class PendingFrame(val picture: ByteArray, val config: ByteArray?, val pts: Long)
+
     fun start() {
         check(running.compareAndSet(false, true)) { "Moonlight stream is already running" }
         check(surface.isValid) { "The video surface is not ready" }
         onStatus("Starting Moonlight streaming core…")
         val result = NovaStreamMoonlight.nativeStartConnection(
             this, host, appVersion, gfeVersion, sessionUrl, codecSupport,
-            width, height, fps, bitrateMbps, riKey, riKeyId
+            width, height, fps, bitrateMbps, riKey, riKeyId, remote
         )
         if (result != 0) {
             running.set(false)
@@ -165,6 +182,9 @@ internal class NovaStreamMoonlightClient(
             val format = MediaFormat.createVideoFormat(mime, streamWidth, streamHeight).apply {
                 setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, (streamWidth * streamHeight).coerceAtMost(16 * 1024 * 1024))
                 setInteger(MediaFormat.KEY_FRAME_RATE, redrawRate.coerceAtLeast(1))
+                // Low-latency mode stops the decoder holding finished frames back
+                // to smooth playback, which shows up as a lower frame rate here.
+                if (android.os.Build.VERSION.SDK_INT >= 30) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
             }
             codec.configure(format, surface, null, 0)
             codec.start()
@@ -201,7 +221,7 @@ internal class NovaStreamMoonlightClient(
         // Count arrival even when the decoder has no buffer yet: this is the rate the
         // host produces frames at, not the rate the device manages to decode.
         framesReceived.incrementAndGet()
-        val codec = videoCodec ?: return DR_NEED_IDR
+        if (videoCodec == null) return DR_NEED_IDR
         if (bufferLengths.size != bufferTypes.size) return DR_NEED_IDR
         var totalLength = 0L
         for (length in bufferLengths) {
@@ -235,45 +255,97 @@ internal class NovaStreamMoonlightClient(
                 onStatus("Sunshine video data received; preparing the first decoded frame…")
             }
 
-            if (!csdSubmitted && (spsBuffers.isNotEmpty() || ppsBuffers.isNotEmpty())) {
-                val configSize = spsBuffers.sumOf { it.size } + ppsBuffers.sumOf { it.size }
-                val configIndex = codec.dequeueInputBuffer(10_000)
-                if (configIndex < 0) return DR_NEED_IDR
-                val configInput = codec.getInputBuffer(configIndex) ?: return DR_NEED_IDR
-                if (configSize > configInput.capacity()) {
-                    codec.queueInputBuffer(configIndex, 0, 0, 0, 0)
-                    onStatus("Stream error: H.264 codec configuration exceeds decoder input buffer")
-                    return DR_NEED_IDR
-                }
-                configInput.clear()
-                spsBuffers.forEach { configInput.put(it) }
-                ppsBuffers.forEach { configInput.put(it) }
-                codec.queueInputBuffer(configIndex, 0, configSize, 0, MediaCodec.BUFFER_FLAG_CODEC_CONFIG)
-                csdSubmitted = true
-                onStatus("H.264 SPS/PPS configured; submitting video frames…")
+            if (spsBuffers.isNotEmpty() || ppsBuffers.isNotEmpty()) {
+                val joined = ByteArray(spsBuffers.sumOf { it.size } + ppsBuffers.sumOf { it.size })
+                var at = 0
+                (spsBuffers + ppsBuffers).forEach { part -> part.copyInto(joined, at); at += part.size }
+                codecConfig = joined
             }
 
             val pictureSize = pictureParts.sumOf { it.size }
-            val inputIndex = codec.dequeueInputBuffer(10_000)
-            if (inputIndex < 0) return DR_NEED_IDR
-            val input = codec.getInputBuffer(inputIndex) ?: return DR_NEED_IDR
-            input.clear()
-            if (pictureSize > input.remaining()) {
-                codec.queueInputBuffer(inputIndex, 0, 0, 0, 0)
-                onStatus("Stream error: video frame exceeds decoder input buffer")
-                return DR_NEED_IDR
-            }
-            pictureParts.forEach { input.put(it) }
+            val picture = ByteArray(pictureSize)
+            var at = 0
+            pictureParts.forEach { part -> part.copyInto(picture, at); at += part.size }
             val pts = if (presentationTimeUs > 0L) presentationTimeUs
                 else frameNumber.toLong().coerceAtLeast(0L) * 1_000_000L / fps.coerceAtLeast(1)
-            codec.queueInputBuffer(inputIndex, 0, pictureSize, pts, 0)
             decodedBytes += pictureSize
-            drainVideo(codec)
+            enqueueFrame(PendingFrame(picture, codecConfig, pts))
             DR_OK
         } catch (e: Exception) {
             onStatus("Stream error: video decode submission failed — " + (e.message ?: e.javaClass.simpleName))
             DR_NEED_IDR
         }
+    }
+
+    /** Hands one picture to the decode worker without blocking Moonlight's network thread. */
+    private fun enqueueFrame(frame: PendingFrame) {
+        if (decodeRunning.compareAndSet(false, true)) {
+            val worker = Thread({ decodeLoop() }, "NovaLink-VideoDecode").apply {
+                priority = Thread.NORM_PRIORITY + 1
+            }
+            decodeThread = worker
+            worker.start()
+        }
+        if (!decodeQueue.offerLast(frame)) {
+            decodeQueue.pollFirst()
+            decodeDropped.incrementAndGet()
+            decodeQueue.offerLast(frame)
+        }
+    }
+
+    private fun decodeLoop() {
+        while (decodeRunning.get()) {
+            val frame = try {
+                decodeQueue.poll(200, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                null
+            } ?: continue
+            val codec = videoCodec ?: continue
+            try {
+                submitPicture(codec, frame)
+            } catch (e: Exception) {
+                onStatus("Stream error: video decode failed — " + (e.message ?: e.javaClass.simpleName))
+            }
+        }
+    }
+
+    private fun submitPicture(codec: MediaCodec, frame: PendingFrame) {
+        if (!csdSubmitted) {
+            val config = frame.config
+            if (config != null && config.isNotEmpty()) {
+                val configIndex = codec.dequeueInputBuffer(20_000)
+                if (configIndex < 0) { decodeDropped.incrementAndGet(); return }
+                val configInput = codec.getInputBuffer(configIndex)
+                if (configInput == null) return
+                if (config.size > configInput.capacity()) {
+                    codec.queueInputBuffer(configIndex, 0, 0, 0, 0)
+                    onStatus("Stream error: H.264 codec configuration exceeds decoder input buffer")
+                    return
+                }
+                configInput.clear()
+                configInput.put(config)
+                codec.queueInputBuffer(configIndex, 0, config.size, 0, MediaCodec.BUFFER_FLAG_CODEC_CONFIG)
+                csdSubmitted = true
+                onStatus("H.264 SPS/PPS configured; submitting video frames…")
+            }
+        }
+        val inputIndex = codec.dequeueInputBuffer(20_000)
+        if (inputIndex < 0) {
+            // Drop this picture rather than asking for a keyframe: a keyframe
+            // request here would freeze the picture for a whole GOP.
+            decodeDropped.incrementAndGet()
+            return
+        }
+        val input = codec.getInputBuffer(inputIndex) ?: return
+        input.clear()
+        if (frame.picture.size > input.remaining()) {
+            codec.queueInputBuffer(inputIndex, 0, 0, 0, 0)
+            onStatus("Stream error: video frame exceeds decoder input buffer")
+            return
+        }
+        input.put(frame.picture)
+        codec.queueInputBuffer(inputIndex, 0, frame.picture.size, frame.pts, 0)
+        drainVideo(codec)
     }
 
     private fun drainVideo(codec: MediaCodec) {
@@ -485,6 +557,13 @@ internal class NovaStreamMoonlightClient(
     }
 
     private fun releaseVideo() {
+        decodeRunning.set(false)
+        decodeQueue.clear()
+        try { decodeThread?.join(400) } catch (_: InterruptedException) { }
+        decodeThread = null
+        csdSubmitted = false
+        codecConfig = null
+        decodeDropped.set(0L)
         val codec = videoCodec
         videoCodec = null
         try { codec?.stop() } catch (_: Exception) { }
